@@ -195,6 +195,17 @@ async fn main() -> anyhow::Result<()> {
     logbuf::init(&log);
     let persist = state::init(&cfg)?;
     let session = torrent::init(&cfg).await?;
+    // librqbit пишет в <persist>/session (session.json.tmp, .bitv): если каталог достался от другого uid
+    // (смена PUID, старый entry.sh без chown -R) — добавление торрента падает с "error opening …session.json.tmp"
+    let probe = cfg.persist_dir.join("session/.write-test");
+    if let Err(e) = std::fs::write(&probe, b"") {
+        tracing::error!(
+            "нет прав на запись в {}: {e} (uid={} gid={}); исправить на хосте: docker compose exec -u 0 service_torrent_service chown -R {}:{} /state",
+            probe.parent().unwrap().display(), unsafe { libc::getuid() }, unsafe { libc::getgid() }, unsafe { libc::getuid() }, unsafe { libc::getgid() }
+        );
+    } else {
+        let _ = std::fs::remove_file(&probe);
+    }
     let auth_state = auth::AuthState {
         secret: auth::secret_from(&cfg, &persist),
         mode: cfg.auth_mode.clone(),

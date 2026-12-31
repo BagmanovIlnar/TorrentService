@@ -141,7 +141,7 @@ Env — только то, что нужно до старта, и дефолт�
 | LOCAL_USERS | — | user:pass,... для local (первый = админ; сидируется при пустой БД) |
 | ADMINS | — | доменные логины-админы для AUTH_MODE=ad |
 | ADMIN_GROUP | Domain Admins | AD-группа, члены которой — админы (как ADMIN_GROUP в hls_dl); пустая — только ADMINS |
-| PUID / PGID | 65534 | uid/gid процесса; ставь как у qBittorrent, если делите с ним каталог загрузок. /state при старте chown -R (смена PUID не ломает запись в session/) |
+| PUID / PGID | 65534 | uid/gid процесса; ставь как у qBittorrent, если делите с ним каталог загрузок. /state при старте chown -R (смена PUID не ломает запись в session/). Если добавление падает с `error opening …session.json.tmp: Permission denied` — образ старый (entry.sh без `-R`): `docker exec -u 0 service_torrent_service chown -R <PUID>:<PGID> /state` и пересобрать образ |
 | QBT_COPY_FROM | — | папка qBittorrent (read-only), откуда импорт копирует данные, которых нет в загрузках; пусто — не копировать |
 | AD_URL | — | ldap://service_samba_addc:389 для ad |
 | AD_DOMAIN | HOME.ARPA | realm для bind user@DOMAIN |

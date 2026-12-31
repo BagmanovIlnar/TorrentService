@@ -122,6 +122,10 @@ pub fn content_path(app: &App, rec: &TorrentRec, t: &ManagedTorrent, name: &str)
     format!("{}{root}", save_path(&data_root(app, rec), rec.category.as_deref()))
 }
 
+/// вся цепочка причин через ": " — иначе отображается только верхний контекст ("error opening …tmp")
+/// без причины ("Permission denied"), и по сообщению не понять, что чинить
+fn flat(e: anyhow::Error) -> anyhow::Error { anyhow::anyhow!("{e:#}") }
+
 /// Добавить magnet или .torrent-байты в <root>/<категория>/<имя> (root — user_root или data_root).
 /// Один infohash = один экземпляр в сессии: если торрент уже есть, возвращаем его id,
 /// а вызывающий (state::subscribe) отказывает с именем владельца.
@@ -149,7 +153,7 @@ pub async fn add(
             }
         }
     }
-    let resp = session.add_torrent(source, Some(AddTorrentOptions { list_only: true, ..make_opts() })).await?;
+    let resp = session.add_torrent(source, Some(AddTorrentOptions { list_only: true, ..make_opts() })).await.map_err(flat)?;
     let AddTorrentResponse::ListOnly(meta) = resp else {
         anyhow::bail!("expected list-only response");
     };
@@ -160,7 +164,7 @@ pub async fn add(
         initial_peers: (!meta.seen_peers.is_empty()).then(|| meta.seen_peers.clone()),
         ..make_opts()
     };
-    let resp = session.add_torrent(AddTorrent::from_bytes(meta.torrent_bytes), Some(add_opts)).await?;
+    let resp = session.add_torrent(AddTorrent::from_bytes(meta.torrent_bytes), Some(add_opts)).await.map_err(flat)?;
     let (id, torrent) = match resp {
         AddTorrentResponse::AlreadyManaged(id, t) | AddTorrentResponse::Added(id, t) => (id, t),
         AddTorrentResponse::ListOnly(r) => {
@@ -747,6 +751,12 @@ pub fn move_files(rels: &[std::path::PathBuf], old_dir: &Path, new_dir: &Path, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_shows_whole_chain() {
+        let e = flat(anyhow::Error::new(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "os error 13")).context("error opening \"/state/session/session.json.tmp\""));
+        assert_eq!(e.to_string(), "error opening \"/state/session/session.json.tmp\": os error 13");
+    }
 
     #[test]
     fn magnet_and_tracker_host() {
