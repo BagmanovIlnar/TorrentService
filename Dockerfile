@@ -3,6 +3,11 @@ FROM rust:1-bookworm AS build
 WORKDIR /src
 # CARGO_FEATURES: "sso" для Kerberos SSO (нужны krb5-заголовки)
 ARG CARGO_FEATURES=""
+# libclang нужен bindgen'у libgssapi-sys (feature sso): в rust:1-bookworm есть krb5-заголовки, но нет LLVM.
+# Ставим всегда и до COPY — слой кэшируется и не инвалидируется правками исходников.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libclang-dev \
+    && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 # cargo-кэш (registry + target) переживает пересборки: после первой — ~1 мин вместо ~8
