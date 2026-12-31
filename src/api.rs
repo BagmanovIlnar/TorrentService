@@ -549,6 +549,8 @@ pub struct UserInfo {
     pub role: String,
     /// true = пароль в АД, поменять здесь нельзя
     pub from_ad: bool,
+    /// режим сервиса: "local" | "ad". Во втором вкладка «Пользователи» скрыта — заводят только в AD
+    pub auth_mode: &'static str,
 }
 
 /// GET /me — кто я и какая роль (фронт по роли показывает админку)
@@ -560,6 +562,7 @@ pub async fn get_me(user: CurrentUser, State(app): State<App>) -> Json<UserInfo>
         name: user.0.clone(),
         role: rec.map(|u| u.role.clone()).unwrap_or_else(|| "user".into()),
         from_ad: rec.map(|u| u.hash.is_none()).unwrap_or(false),
+        auth_mode: auth_mode(&app),
     })
 }
 
@@ -575,9 +578,14 @@ pub async fn get_users(admin: CurrentUser, State(app): State<App>) -> Response {
             name: name.clone(),
             role: u.role.clone(),
             from_ad: u.hash.is_none(),
+            auth_mode: auth_mode(&app),
         })
         .collect();
     Json(list).into_response()
+}
+
+fn auth_mode(app: &App) -> &'static str {
+    if app.auth.mode == crate::config::AuthMode::Ad { "ad" } else { "local" }
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

@@ -54,10 +54,11 @@ class AppHeader extends HTMLElement {
     super();
     this.attachShadow({ mode: 'open' }).appendChild(tpl.content.cloneNode(true));
     // «Пользователи» и ⚙ — только админам (импорт из qBittorrent — всем, торренты попадают импортирующему);
+    // в AUTH_MODE=ad пользователей заводят и удаляют только в AD — вкладки нет (API отвечает 409)
     // проверяем при загрузке и после каждого логина
     const checkAdmin = () => api.me().then((me) => {
       this.me = me;
-      this.shadowRoot.querySelector('[data-view=users]').hidden = me.role !== 'admin';
+      this.shadowRoot.querySelector('[data-view=users]').hidden = me.role !== 'admin' || me.auth_mode === 'ad';
       this.shadowRoot.querySelector('.user').innerHTML = `<b>${me.name}</b> · ${me.role === 'admin' ? 'админ' : 'пользователь'}`;
     }).catch(() => {});
     checkAdmin();
