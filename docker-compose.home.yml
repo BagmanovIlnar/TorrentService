@@ -24,6 +24,9 @@
       - DOWNLOADS_DIR=/downloads
       - PERSIST_DIR=/state
       - AUTH_MODE=ad
+      # тот же uid/gid, что у qBittorrent (PUID=1000): каталог загрузок общий, иначе мешают друг другу
+      - PUID=1000
+      - PGID=1000
       - AD_URL=ldap://service_samba_addc:389
       - AD_DOMAIN=${AD_REALM:-HOME.ARPA}
       - ADMINS=${ADMINS:-}   # доп. админы; основной источник — членство в AD-группе «Domain Admins» (ADMIN_GROUP), как в hls_dl
@@ -62,6 +65,8 @@
       - "${TORRENT_BT_PORT:-6882}:6882"
       - "${TORRENT_BT_PORT:-6882}:6882/udp"
     volumes:
-      - ./folders/torrent_service/downloads:/downloads
+      # общий каталог с qBittorrent: импорт из qBittorrent находит файлы по тем же путям, оба клиента раздают одни данные,
+      # *arr видят загрузки сервиса без перемонтирования
+      - ./folders/qbittorrent/downloads:/downloads
       - ./folders/torrent_service/state:/state
       - ./folders/torrent_service/keytab:/keytab:ro
