@@ -156,7 +156,7 @@ fn host_is_ip(h: &str) -> bool {
 /// По IP-адресу Kerberos невозможен — там диалог был бы всегда, поэтому не предлагаем.
 pub async fn index(State(app): State<crate::api::App>, headers: axum::http::HeaderMap) -> Response {
     let auth = &app.auth;
-    let body = tokio::fs::read("static/index.html").await.unwrap_or_default();
+    let body = crate::index_html();
     let sso_user = negotiate_user(auth, &headers);
     let logged_in = sso_user.is_some()
         || cookie_value(&headers, COOKIE_NAME).and_then(|v| verify_token(&auth.secret, &v)).is_some();

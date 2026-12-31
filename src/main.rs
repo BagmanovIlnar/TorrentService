@@ -50,6 +50,13 @@ async fn static_handler(uri: Uri, headers: HeaderMap) -> Response {
     static_file(uri.path(), headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()))
 }
 
+/// index.html из бинарника: страница «/» собирается в auth::index (Negotiate/куки), а не через static_handler.
+/// Раньше читали static/index.html с диска — после переноса статики в бинарник в образе не было каталога,
+/// и «/» отдавался пустым (200, 0 байт).
+pub(crate) fn index_html() -> std::borrow::Cow<'static, [u8]> {
+    Static::get("index.html").map_or_else(|| std::borrow::Cow::Borrowed::<[u8]>(&[]), |f| f.data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,6 +70,8 @@ mod tests {
         assert_eq!(static_file("/index.html", Some(&etag)).status(), StatusCode::NOT_MODIFIED);
         assert_eq!(static_file("/js/app-header.js", None).status(), StatusCode::OK);
         assert_eq!(static_file("/nope.js", None).status(), StatusCode::NOT_FOUND);
+        // «/» отдаёт auth::index из того же встроенного index.html — не пустой (баг: 200 с 0 байт)
+        assert!(index_html().starts_with(b"<!DOCTYPE html>"));
     }
 }
 use utoipa_swagger_ui::SwaggerUi;
