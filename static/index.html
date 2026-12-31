@@ -50,8 +50,8 @@
       cursor: pointer; white-space: nowrap; line-height: 1.3; height: 30px; font: inherit;
     }
     .upd button:hover, .toast button:hover { border-color: #999; color: #fff; }
-    /* ход импорта из qBittorrent: под шапкой, чтобы не перекрывать .upd (обновление) */
-    .upd.imp { top: 60px; flex-direction: column; align-items: stretch; min-width: min(340px, calc(100vw - 24px)); }
+    /* ход импорта из qBittorrent: не fixed, а блок под шапкой в #app-view — толкает контент и не перекрывает кнопки */
+    .upd.imp { position: static; align-self: flex-end; margin: 8px 12px 0 0; width: min(460px, calc(100vw - 24px)); flex-direction: column; align-items: stretch; }
     .upd.imp .bar { height: 6px; background: var(--panel2); border-radius: 3px; margin: 8px 0 6px; overflow: hidden; }
     .upd.imp .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .5s; }
     .upd.imp .line { font-size: 13px; margin-top: 4px; word-break: break-word; }

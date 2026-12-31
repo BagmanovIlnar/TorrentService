@@ -40,19 +40,20 @@ export async function qbtImportDialog() {
 let panel = null; // панель хода (одна на страницу), живёт до «Закрыть» после итога
 let watching = false;
 
+// existing panel returned as is (even hidden by «Скрыть»); un-hide only on explicit request
 function showPanel() {
-  if (panel) { panel.hidden = false; return panel; }
+  if (panel) return panel;
   panel = document.createElement('div');
   panel.className = 'upd imp';
   panel.innerHTML = '<div class="t"><b>Импорт из qBittorrent</b><div class="bar"><div></div></div><div class="line"></div><pre class="doc" hidden></pre></div><button class="x">Скрыть</button>';
   panel.querySelector('.x').onclick = () => { panel.hidden = true; }; // импорт идёт дальше — ход на кнопке ⇩
-  document.body.appendChild(panel);
+  document.getElementById('app-view').insertBefore(panel, document.getElementById('main')); // в потоке под шапкой, ничего не перекрывает
   return panel;
 }
 
 // ход импорта: опрос раз в секунду; в конце панель превращается в итог (или ошибку), список обновляется
 async function watch() {
-  if (watching) { showPanel(); return; }
+  if (watching) { showPanel(); panel.hidden = false; return; } // клик по ⇩ во время импорта — снова показать
   watching = true;
   try {
     let p;
@@ -70,6 +71,7 @@ async function watch() {
     document.dispatchEvent(new CustomEvent('torrents-changed'));
     const el = showPanel();
     const line = el.querySelector('.line'), pre = el.querySelector('pre');
+    el.hidden = false; // итог показываем всегда, даже если ход скрыли
     el.querySelector('.bar').hidden = true;
     const x = el.querySelector('.x');
     x.textContent = 'Закрыть';
