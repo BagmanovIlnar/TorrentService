@@ -194,6 +194,11 @@ class TorrentDetails extends HTMLElement {
       body.querySelectorAll('[data-idx]').forEach((c) => (c.onchange = () => { c.checked ? this.wanted.add(+c.dataset.idx) : this.wanted.delete(+c.dataset.idx); apply(); }));
       body.querySelectorAll('[data-play]').forEach((b) => (b.onclick = () => playFile(this.hash, b.dataset.play, b.dataset.name, b.dataset.kind)));
     }
+    // чужой торрент (админ смотрит) — только чтение: убрать управление (остаётся экспорт и ▶)
+    if (t.mine === false) {
+      body.querySelectorAll('.acts [data-act]:not([data-act=export]), .add, [data-del], [data-idx]').forEach((el) => el.remove());
+      body.querySelector('#all')?.closest('label')?.remove();
+    }
   }
 
   async act(a) {

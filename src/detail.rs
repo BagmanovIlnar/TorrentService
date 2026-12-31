@@ -1,7 +1,7 @@
 // Детали торрента: вкладки «Общие», «Пиры», «Трекеры», «Файлы», экспорт .torrent.
 // Формы ответов — как в qBittorrent WebAPI, чтобы переиспользовать их в /api/v2.
 
-use crate::api::{own_torrent, App};
+use crate::api::{own_torrent, visible_torrent, App};
 use crate::auth::CurrentUser;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -21,7 +21,7 @@ fn not_found() -> Response {
 
 /// GET /torrents/{hash} — «Общие»: TorrentInfo + метаданные, времена, средние скорости.
 pub async fn get_detail(user: CurrentUser, State(app): State<App>, Path(hash): Path<String>) -> Response {
-    let Some((rec, t)) = own_torrent(&app, &user.0, &hash) else { return not_found() };
+    let Some((rec, t)) = visible_torrent(&app, &user.0, &hash) else { return not_found() };
     let p = app.persist.lock().unwrap();
     let info = crate::torrent::build_info(&app, &p, &hash, &rec, &t, Some(&user.0));
     drop(p);
@@ -86,7 +86,7 @@ pub async fn get_detail(user: CurrentUser, State(app): State<App>, Path(hash): P
 
 /// GET /torrents/{hash}/peers — формат sync/torrentPeers (rid игнорируем: всегда полный снимок).
 pub async fn get_peers(user: CurrentUser, State(app): State<App>, Path(hash): Path<String>) -> Response {
-    let Some((_, t)) = own_torrent(&app, &user.0, &hash) else { return not_found() };
+    let Some((_, t)) = visible_torrent(&app, &user.0, &hash) else { return not_found() };
     Json(peers_snapshot(&t)).into_response()
 }
 
@@ -118,7 +118,7 @@ pub fn peers_snapshot(t: &ManagedTorrent) -> Value {
 
 /// GET /torrents/{hash}/trackers — список + псевдо-трекеры DHT/PeX/LSD (как в qBittorrent).
 pub async fn get_trackers(user: CurrentUser, State(app): State<App>, Path(hash): Path<String>) -> Response {
-    let Some((_, t)) = own_torrent(&app, &user.0, &hash) else { return not_found() };
+    let Some((_, t)) = visible_torrent(&app, &user.0, &hash) else { return not_found() };
     Json(trackers_list(&app, &t)).into_response()
 }
 
@@ -193,7 +193,7 @@ pub async fn delete_trackers(
 
 /// GET /torrents/{hash}/files — qbt-форма: index, name, size, progress, priority, piece_range
 pub async fn get_files(user: CurrentUser, State(app): State<App>, Path(hash): Path<String>) -> Response {
-    let Some((_, t)) = own_torrent(&app, &user.0, &hash) else { return not_found() };
+    let Some((_, t)) = visible_torrent(&app, &user.0, &hash) else { return not_found() };
     Json(files_list(&t)).into_response()
 }
 
@@ -265,7 +265,7 @@ pub async fn stream_file(
     Path((hash, file)): Path<(String, usize)>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    let Some((_, t)) = own_torrent(&app, &user.0, &hash) else { return not_found() };
+    let Some((_, t)) = visible_torrent(&app, &user.0, &hash) else { return not_found() };
     let stats = t.stats();
     let (len, name) = t.with_metadata(|m| m.file_infos.get(file).map(|f| (f.len, f.relative_filename.display().to_string())).unwrap_or_default()).unwrap_or_default();
     if len == 0 {
@@ -332,7 +332,7 @@ fn mime_type(name: &str) -> Option<&'static str> {
 
 /// GET /torrents/{hash}/torrent — экспорт .torrent
 pub async fn export_torrent(user: CurrentUser, State(app): State<App>, Path(hash): Path<String>) -> Response {
-    let Some((_, t)) = own_torrent(&app, &user.0, &hash) else { return not_found() };
+    let Some((_, t)) = visible_torrent(&app, &user.0, &hash) else { return not_found() };
     let Some(bytes) = crate::torrent::torrent_bytes(&t) else { return not_found() };
     let name = t.name().unwrap_or_else(|| hash.clone());
     let mut resp = Body::from(bytes).into_response();

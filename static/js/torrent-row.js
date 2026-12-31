@@ -94,12 +94,15 @@ class TorrentRow extends HTMLElement {
     }
     const act = document.createElement('td');
     act.className = 'actions';
-    const paused = t.user_paused || t.seeding_paused || t.status === 'paused' || t.status === 'queued';
-    const b1 = Object.assign(document.createElement('button'), { textContent: paused ? '▶' : '⏸', title: paused ? 'Старт' : 'Стоп' });
-    b1.onclick = (e) => { e.stopPropagation(); document.dispatchEvent(new CustomEvent('row-action', { detail: { action: paused ? 'resume' : 'pause', hash: t.hash } })); };
-    const b2 = Object.assign(document.createElement('button'), { textContent: '✕', className: 'danger', title: 'Удалить' });
-    b2.onclick = (e) => { e.stopPropagation(); document.dispatchEvent(new CustomEvent('row-action', { detail: { action: 'delete', hash: t.hash } })); };
-    act.append(b1, b2);
+    // чужой торрент (админ смотрит) — без кнопок, только наблюдение
+    if (t.mine !== false) {
+      const paused = t.user_paused || t.seeding_paused || t.status === 'paused' || t.status === 'queued';
+      const b1 = Object.assign(document.createElement('button'), { textContent: paused ? '▶' : '⏸', title: paused ? 'Старт' : 'Стоп' });
+      b1.onclick = (e) => { e.stopPropagation(); document.dispatchEvent(new CustomEvent('row-action', { detail: { action: paused ? 'resume' : 'pause', hash: t.hash } })); };
+      const b2 = Object.assign(document.createElement('button'), { textContent: '✕', className: 'danger', title: 'Удалить' });
+      b2.onclick = (e) => { e.stopPropagation(); document.dispatchEvent(new CustomEvent('row-action', { detail: { action: 'delete', hash: t.hash } })); };
+      act.append(b1, b2);
+    }
     frag.appendChild(act);
     root.appendChild(frag);
   }

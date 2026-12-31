@@ -183,6 +183,8 @@ pub struct TorrentInfo {
     /// теги с точки зрения текущего юзера
     pub tags: Vec<String>,
     pub subscribers: Vec<String>,
+    /// текущий юзер — подписчик; админ видит и чужие, но менять их не может
+    pub mine: bool,
     /// 0..1
     pub progress: f64,
     pub size: u64,
@@ -234,8 +236,10 @@ pub fn list_user(
     category_filter: Option<&str>,
 ) -> Vec<TorrentInfo> {
     let mut out = Vec::new();
+    // админ видит торренты всех пользователей (только смотрит)
+    let all = state::is_admin(p, user);
     for (hash, rec) in &p.torrents {
-        if !rec.subscribers.iter().any(|s| s == user) {
+        if !all && !rec.subscribers.iter().any(|s| s == user) {
             continue;
         }
         if let Some(f) = category_filter {
@@ -317,6 +321,7 @@ pub fn build_info(
         category: rec.category.clone(),
         tags: viewer.map(|u| state::torrent_tags(rec, u)).unwrap_or_default(),
         subscribers: rec.subscribers.clone(),
+        mine: viewer.is_some_and(|u| rec.subscribers.iter().any(|s| s == u)),
         progress,
         size: total,
         downloaded: stats.progress_bytes,
@@ -390,8 +395,9 @@ pub fn tracker_host(url: &str) -> String {
 /// Список хостов -> hash'и (для блока «Трекеры» в сайдбаре, формат sync/maindata)
 pub fn trackers_map(app: &App, p: &Persisted, user: &str) -> std::collections::HashMap<String, Vec<String>> {
     let mut map: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let all = state::is_admin(p, user); // админ видит трекеры всех торрентов
     for (hash, rec) in &p.torrents {
-        if !rec.subscribers.iter().any(|s| s == user) {
+        if !all && !rec.subscribers.iter().any(|s| s == user) {
             continue;
         }
         let Some(t) = app.session.get(rec.id.into()) else { continue };

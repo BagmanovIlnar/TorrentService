@@ -30,14 +30,16 @@ COPY static /app/static
 RUN chown 65534:65534 /app /app/torrent-service
 WORKDIR /app
 # bind-mount'ы с хоста (state/downloads/keytab) приходят root:root — раздать их сервису может только root,
-# поэтому стартуем root'ом, раздаём права и сразу сбрасываем их (setpriv, util-linux). chown без -R:
-# новое и так создаётся от сервиса, а рекурсия по большому /downloads тормозила бы каждый старт.
+# поэтому стартуем root'ом, раздаём права и сразу сбрасываем их (setpriv, util-linux).
+# /downloads без -R: новое и так создаётся от сервиса, а рекурсия по большому каталогу тормозила бы каждый старт.
+# /state с -R: он маленький, а session/ внутри создаёт librqbit от прошлого uid — после смены PUID новый
+# .torrent туда не писался («error opening torrent bytes file» PermissionDenied).
 # PUID/PGID (по умолчанию 65534/nobody) — ставь как у qBittorrent, если делите с ним каталог загрузок.
 # keytab смонтирован ro (права не сменить) — копируем его в /state и переключаем KRB5_KTNAME.
 COPY --chmod=755 <<'EOF' /app/entry.sh
 #!/bin/sh
 U=${PUID:-65534}; G=${PGID:-$U}
-mkdir -p /state /downloads && chown "$U:$G" /state /downloads /app /app/torrent-service
+mkdir -p /state /downloads && chown "$U:$G" /downloads /app /app/torrent-service && chown -R "$U:$G" /state
 [ -f /keytab/torrent.keytab ] && install -o "$U" -g "$G" -m 600 /keytab/torrent.keytab /state/torrent.keytab \
   && export KRB5_KTNAME=FILE:/state/torrent.keytab
 exec setpriv --reuid="$U" --regid="$G" --clear-groups /app/torrent-service

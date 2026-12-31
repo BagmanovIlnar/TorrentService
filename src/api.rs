@@ -57,6 +57,22 @@ pub fn own_torrent(app: &App, user: &str, hash: &str) -> Option<(TorrentRec, Arc
     Some((rec, t))
 }
 
+/// Свой торрент или — админу — любой, но только смотреть (детали, файлы, экспорт, поток).
+/// Чужое меняют только подписчики.
+pub fn visible_torrent(app: &App, user: &str, hash: &str) -> Option<(TorrentRec, Arc<ManagedTorrent>)> {
+    if let Some(x) = own_torrent(app, user, hash) {
+        return Some(x);
+    }
+    let p = app.persist.lock().unwrap();
+    if !state::is_admin(&p, user) {
+        return None;
+    }
+    let rec = p.torrents.get(hash)?.clone();
+    drop(p);
+    let t = app.session.get(rec.id.into())?;
+    Some((rec, t))
+}
+
 /// Единственная точка добавления: категория на лету, доп. трекеры из настроек,
 /// подписка, теги, лимиты. Используется /torrents, /torrents/file и /api/v2/torrents/add.
 pub async fn add_torrent(
@@ -685,11 +701,15 @@ pub struct CategoryInfo {
 pub async fn get_categories(user: CurrentUser, State(app): State<App>) -> Json<Vec<CategoryInfo>> {
     let p = app.persist.lock().unwrap();
     let lim = p.category_limits.get(&user.0);
-    let list = p
-        .categories
-        .get(&user.0)
-        .cloned()
-        .unwrap_or_default()
+    // админ видит и категории пользователей — фильтры в сайдбаре; лимиты — только у своих
+    let mut names: Vec<String> = if state::is_admin(&p, &user.0) {
+        p.categories.values().flatten().cloned().collect()
+    } else {
+        p.categories.get(&user.0).cloned().unwrap_or_default()
+    };
+    names.sort();
+    names.dedup();
+    let list = names
         .into_iter()
         .map(|name| CategoryInfo {
             limits: lim.and_then(|m| m.get(&name)).cloned(),
@@ -766,7 +786,15 @@ pub async fn post_category_limits(
 #[utoipa::path(get, path = "/tags", responses((status = 200, body = [String])))]
 pub async fn get_tags(user: CurrentUser, State(app): State<App>) -> Json<Vec<String>> {
     let p = app.persist.lock().unwrap();
-    Json(p.tags.get(&user.0).cloned().unwrap_or_default())
+    // админ видит теги всех пользователей
+    let mut tags = if state::is_admin(&p, &user.0) {
+        p.tags.values().flatten().cloned().collect::<Vec<_>>()
+    } else {
+        p.tags.get(&user.0).cloned().unwrap_or_default()
+    };
+    tags.sort();
+    tags.dedup();
+    Json(tags)
 }
 
 /// POST /tags — создать тег

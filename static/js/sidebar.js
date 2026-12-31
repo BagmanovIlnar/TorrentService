@@ -28,6 +28,8 @@ tpl.innerHTML = `
   .add input { flex: 1; }
   .add button { padding: 0 8px; }
   .del { height: 22px; padding: 0 6px; }
+  /* админ видит категории/теги всех пользователей — создавать и удалять тут нечего */
+  :host(.admin) .add, :host(.admin) .del { display: none; }
   /* мобильный: выдвижная панель за ☰ */
   @media (max-width: 820px) {
     :host {
@@ -109,6 +111,7 @@ class Sidebar extends HTMLElement {
   }
 
   async load() {
+    this.classList.toggle('admin', (await api.me().catch(() => ({}))).role === 'admin');
     await this.refresh();
   }
 
