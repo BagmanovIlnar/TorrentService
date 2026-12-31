@@ -84,11 +84,15 @@ docker compose up --build     # http://localhost:8280
 
 ## Интеграция с home_server
 
-1. Скопировать репо в `home_server/services/torrent_service`
-2. Взять блок сервиса из `docker-compose.home.yml` в корневой `docker-compose.yml`
-3. В `.env` домашнего сервера: `SECRET`, `TORRENT_HTTP_PORT=8280`, `TORRENT_BT_PORT=6882`
-4. `AUTH_MODE=ad` — логин доменными учётками против `service_samba_addc`
-5. В radarr/sonarr/lidarr: Download Client → qBittorrent,
+1. В `home_server` сервис уже описан (`service_torrent_service`): сборка прямо из github
+   (`context: https://github.com/BagmanovIlnar/TorrentService.git`), исходники копировать не нужно.
+   `docker-compose.home.yml` — справочный фрагмент, откуда взят блок
+2. В `.env` домашнего сервера: `SECRET`, `ADMINS` (порты `TORRENT_HTTP_PORT`/`TORRENT_BT_PORT` необязательны, default 8280/6882)
+3. DNS сервиса — `service_dns` (CoreDNS 172.28.0.54): после «Обновить» бинарник — статический musl,
+   а DNS-прокси Keenetic отвечает REFUSED на пустые AAAA → без этого трекеры «Host not found»
+4. `make up-torrent`
+5. `AUTH_MODE=ad` — логин доменными учётками против `service_samba_addc`
+6. В radarr/sonarr/lidarr: Download Client → qBittorrent,
    host `service_torrent_service`, port 8280, логин сервисной учётки
 
 ### Kerberos SSO (опционально)

@@ -1,6 +1,6 @@
-# Фрагмент для вставки в home_server/docker-compose.yml.
-# Отличия от dev-версии:
-#   - build из папки сервиса
+# Справочный фрагмент: сервис уже вставлен в home_server/docker-compose.yml
+# (там build из github, а не из папки). Отличия от dev-версии:
+#   - сборка из исходников (в home_server — context https://github.com/BagmanovIlnar/TorrentService.git)
 #   - AUTH_MODE=ad против service_samba_addc
 #   - сеть network_service (DC резолвится по имени контейнера)
 #   - depends_on DC healthy — как у service_samba_folder
@@ -46,8 +46,17 @@
     depends_on:
       service_samba_addc:
         condition: service_healthy
+      service_dns:
+        condition: service_started
+    # service_dns (CoreDNS 172.28.0.54): после «Обновить» бинарник — статический musl (CI-ассет),
+    # а musl падает целиком на REFUSED/SERVFAIL AAAA роутера (Keenetic DNS-прокси) — трекеры
+    # «Host not found», «GitHub недоступен». Как у qBittorrent и hls_dl. Имена контейнеров
+    # (service_samba_addc) по-прежнему резолвит встроенный DNS Docker — он лишь форвардит наружу сюда.
+    dns:
+      - 172.28.0.54
     networks:
-      network_service:
+      default:            # чтобы *arr (default-сеть compose) видели service_torrent_service
+      network_service:   # DC + service_dns
     ports:
       - "${TORRENT_HTTP_PORT:-8280}:8280"
       - "${TORRENT_BT_PORT:-6882}:6882"
