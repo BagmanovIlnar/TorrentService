@@ -79,6 +79,8 @@ struct QFile {
 
 enum Outcome {
     Added(bool),
+    /// данных в загрузках не было — скопированы из QBT_COPY_FROM (пауза как в qBittorrent)
+    Copied(bool),
     Exists,
     Skipped(String),
 }
@@ -125,22 +127,27 @@ async fn run(app: &App, user: &str, req: &ImportReq) -> Result<Value, String> {
     }
     let torrents: Vec<QTorrent> = serde_json::from_slice(&get(&client, &base, &auth, "/api/v2/torrents/info").await?)
         .map_err(|e| format!("список торрентов: {e}"))?;
-    let (mut added, mut paused_n, mut exists, mut skipped) = (0, 0, 0, Vec::new());
+    // папка qBittorrent (смонтирована read-only), откуда копируются данные, которых нет в загрузках; пусто — не копировать
+    let copy_from = std::env::var("QBT_COPY_FROM").unwrap_or_default().trim().trim_end_matches('/').to_string();
+    let (mut added, mut paused_n, mut copied, mut exists, mut skipped) = (0, 0, 0, 0, Vec::new());
     for t in &torrents {
-        match one(app, user, req, &client, &base, &auth, t).await {
+        match one(app, user, req, &client, &base, &auth, &copy_from, t).await {
+            Ok(Outcome::Copied(p)) => {
+                copied += 1;
+                added += 1;
+                paused_n += p as usize;
+            }
             Ok(Outcome::Added(p)) => {
                 added += 1;
-                if p {
-                    paused_n += 1;
-                }
+                paused_n += p as usize;
             }
             Ok(Outcome::Exists) => exists += 1,
             Ok(Outcome::Skipped(why)) => skipped.push(json!({ "name": t.name, "reason": why })),
             Err(e) => skipped.push(json!({ "name": t.name, "reason": e })),
         }
     }
-    tracing::info!("qBittorrent import: {added} добавлено ({paused_n} на паузе), {exists} уже было, {} пропущено", skipped.len());
-    Ok(json!({ "total": torrents.len(), "added": added, "paused": paused_n, "exists": exists, "skipped": skipped }))
+    tracing::info!("qBittorrent import: {added} добавлено ({paused_n} на паузе, {copied} скопировано), {exists} уже было, {} пропущено", skipped.len());
+    Ok(json!({ "total": torrents.len(), "added": added, "paused": paused_n, "copied": copied, "exists": exists, "skipped": skipped }))
 }
 
 type Auth<'a> = &'a (dyn Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder + Sync);
@@ -154,7 +161,7 @@ async fn get(client: &reqwest::Client, base: &str, auth: Auth<'_>, path: &str) -
     r.bytes().await.map_err(|e| e.to_string())
 }
 
-async fn one(app: &App, user: &str, req: &ImportReq, client: &reqwest::Client, base: &str, auth: Auth<'_>, t: &QTorrent) -> Result<Outcome, String> {
+async fn one(app: &App, user: &str, req: &ImportReq, client: &reqwest::Client, base: &str, auth: Auth<'_>, copy_from: &str, t: &QTorrent) -> Result<Outcome, String> {
     // librqbit понимает только v1; у гибридных берём v1-хеш, чистые v2 пропускаем
     let is_v1 = |h: &str| h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit());
     let hash = t
@@ -191,6 +198,9 @@ async fn one(app: &App, user: &str, req: &ImportReq, client: &reqwest::Client, b
         src.clone()
     };
     let rel = Path::new(&local).strip_prefix(&app.downloads_dir).map_err(|_| format!("вне каталога загрузок: {local}"))?.to_path_buf();
+    if !inside(&rel) {
+        return Ok(Outcome::Skipped(format!("вне каталога загрузок: {local}")));
+    }
     // librqbit кладёт данные в <папка>/<имя торрента>/ (или <папка>/<файл>) — как qBittorrent с подпапкой
     let leaf = rel.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     if leaf != t.name {
@@ -201,6 +211,17 @@ async fn one(app: &App, user: &str, req: &ImportReq, client: &reqwest::Client, b
     // категория здесь = подпапка загрузок: метку qBittorrent превращаем в папку, готовые файлы переносим
     let category = if req.move_to_category && !qbt_cat.is_empty() { Some(qbt_cat.to_string()) } else { by_folder() };
     let target = crate::torrent::torrent_dir(&app.downloads_dir, category.as_deref(), &t.name, false).join(&leaf);
+    // данных нет в загрузках — копируем из папки qBittorrent тем же относительным путём; есть — остаются на месте
+    let mut copied = false;
+    if !copy_from.is_empty() && !Path::new(&local).exists() && !target.exists() {
+        let src = Path::new(copy_from).join(&rel);
+        if src.exists() {
+            let what = format!("копировать {} → {}", src.display(), target.display());
+            let (s, d) = (src, target.clone());
+            tokio::task::spawn_blocking(move || copy_data(&s, &d)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{what}: {e}"))?;
+            copied = true;
+        }
+    }
     if req.skip_missing && !Path::new(&local).exists() && !target.exists() {
         return Ok(Outcome::Skipped(format!("файлов нет: {local}")));
     }
@@ -256,10 +277,52 @@ async fn one(app: &App, user: &str, req: &ImportReq, client: &reqwest::Client, b
             crate::torrent::pause(&app.session, id).await.ok();
         }
     }
-    Ok(Outcome::Added(paused))
+    Ok(if copied { Outcome::Copied(paused) } else { Outcome::Added(paused) })
 }
 
 /// stopped*/paused* (и ошибки/пропавшие файлы) в qBittorrent = не раздаётся сейчас
 fn is_stopped(s: &str) -> bool {
     s.starts_with("stopped") || s.starts_with("paused") || s == "error" || s == "missingFiles"
+}
+
+/// путь состоит только из обычных компонентов — без «..», корня и т.п. (путь приходит из qBittorrent, ему нельзя доверять)
+fn inside(rel: &Path) -> bool {
+    rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// рекурсивно скопировать файл или каталог (права файла сохраняются)
+fn copy_data(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        std::fs::create_dir_all(dst)?;
+        for e in std::fs::read_dir(src)? {
+            let e = e?;
+            copy_data(&e.path(), &dst.join(e.file_name()))?;
+        }
+        Ok(())
+    } else {
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::copy(src, dst).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_data_mirrors_tree_and_rel_is_safe() {
+        let tmp = std::env::temp_dir().join(format!("ts-copy-{}", std::process::id()));
+        let (src, dst) = (tmp.join("src/Film"), tmp.join("dst/Film"));
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("a.mkv"), b"aaa").unwrap();
+        std::fs::write(src.join("sub/b.mkv"), b"bbb").unwrap();
+        copy_data(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(dst.join("a.mkv")).unwrap(), b"aaa");
+        assert_eq!(std::fs::read(dst.join("sub/b.mkv")).unwrap(), b"bbb");
+        assert!(inside(Path::new("movies/Film")));
+        assert!(!inside(Path::new("../state")) && !inside(Path::new("movies/../x")));
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 }
