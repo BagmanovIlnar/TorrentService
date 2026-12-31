@@ -29,8 +29,18 @@ COPY static /app/static
 # доступны на запись пользователю 65534, иначе rename поверх работающего файла не пройдёт
 RUN chown 65534:65534 /app /app/torrent-service
 WORKDIR /app
-USER 65534
+# bind-mount'ы с хоста (state/downloads/keytab) приходят root:root — раздать их 65534 может только root,
+# поэтому стартуем root'ом, раздаём права и сразу сбрасываем их (setpriv, util-linux). chown без -R:
+# новое и так создаётся от 65534, а рекурсия по большому /downloads тормозила бы каждый старт.
+# keytab смонтирован ro (права не сменить) — копируем его в /state и переключаем KRB5_KTNAME.
+COPY --chmod=755 <<'EOF' /app/entry.sh
+#!/bin/sh
+mkdir -p /state /downloads && chown 65534:65534 /state /downloads
+[ -f /keytab/torrent.keytab ] && install -o 65534 -g 65534 -m 600 /keytab/torrent.keytab /state/torrent.keytab \
+  && export KRB5_KTNAME=FILE:/state/torrent.keytab
+exec setpriv --reuid=65534 --regid=65534 --clear-groups /app/torrent-service
+EOF
 EXPOSE 8280 6882 6882/udp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
   CMD curl -sf http://127.0.0.1:8280/health || exit 1
-ENTRYPOINT ["/app/torrent-service"]
+ENTRYPOINT ["/app/entry.sh"]
