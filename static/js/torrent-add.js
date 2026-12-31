@@ -63,7 +63,8 @@ class TorrentAdd extends HTMLElement {
     if (!(info?.subscribers?.length > 1)) return;
     const me = await api.me().catch(() => ({}));
     const others = info.subscribers.filter((s) => s !== me.name);
-    if (others.length) toast(`«${info.name}» уже есть у ${others.join(', ')}${info.category ? ` (категория ${info.category})` : ''} — расшарен вам, файлы не дублируются`, false, 7000);
+    // что там у владельца: скачан или ещё качается (мы присоединяемся к той же закачке)
+    if (others.length) toast(`«${info.name}» уже есть у ${others.join(', ')} — ${info.progress >= 1 ? 'скачан' : `качается, ${Math.round(info.progress * 100)}%`}${info.category ? `, категория ${info.category}` : ''}. Расшарен вам, файлы не дублируются`, false, 7000);
   }
 
   done() {

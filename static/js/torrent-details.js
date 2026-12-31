@@ -205,10 +205,7 @@ class TorrentDetails extends HTMLElement {
     const h = this.hash, t = this.info;
     try {
       if (a === 'pause') await ((t.user_paused || t.status === 'paused' || t.status === 'queued') ? api.resume(h) : api.pause(h));
-      if (a === 'category') {
-        const v = await formDialog('Категория', [{ name: 'category', label: 'Категория', value: t.category || '', hint: 'пусто — без категории; новой — создадим' }]);
-        if (v !== null) { await api.setCategory(h, v.category.trim()); document.dispatchEvent(new CustomEvent('torrents-changed')); }
-      }
+      if (a === 'category') await document.querySelector('torrent-list').setCategory([h], t); // тот же комбобокс, что и в ПКМ списка
       if (a === 'tags') {
         const tags = await askList('Теги (через запятую)', t.tags);
         if (tags !== null) { await api.setTags(h, tags); document.dispatchEvent(new CustomEvent('torrents-changed')); }
