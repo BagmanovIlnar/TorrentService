@@ -10,6 +10,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
+# rust-embed читает static/ при компиляции (#[folder = "static"]) — без каталога в stage сборки cargo падает
+COPY static ./static
 # cargo-кэш (registry + target) переживает пересборки: после первой — ~1 мин вместо ~8
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
