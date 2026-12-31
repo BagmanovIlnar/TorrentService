@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+# статику встраиваем в бинарник (см. main.rs, Static); оба уже были в Cargo.lock как транзитивные
+rust-embed = "8"
+mime_guess = "2"
 axum = { version = "0.8", features = ["multipart", "macros"] }
 tokio = { version = "1", features = ["full"] }
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }

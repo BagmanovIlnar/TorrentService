@@ -23,8 +23,8 @@ FROM debian:bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates libgssapi-krb5-2 \
     && rm -rf /var/lib/apt/lists/*
+# static/ внутри бинарника (rust-embed): самообновление подменяет только его, JS не должны отставать от API
 COPY --from=build /app/torrent-service /app/torrent-service
-COPY static /app/static
 # самообновление из браузера (Настройки → Обновление) подменяет бинарник: каталог и файл должны быть
 # доступны на запись пользователю 65534, иначе rename поверх работающего файла не пройдёт
 RUN chown 65534:65534 /app /app/torrent-service

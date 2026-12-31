@@ -634,6 +634,10 @@ pub async fn get_me(user: CurrentUser, State(app): State<App>) -> Json<UserInfo>
 #[utoipa::path(get, path = "/users", responses((status = 200, body = [UserInfo])))]
 pub async fn get_users(admin: CurrentUser, State(app): State<App>) -> Response {
     if let Some(r) = admin_only(&app, &admin.0) { return r; }
+    // в AD весь /users выключен, не только запись: заводят, удаляют и роли смотрят в домене
+    if app.auth.mode == crate::config::AuthMode::Ad {
+        return (StatusCode::CONFLICT, "пользователи управляются в AD (samba-tool user list)").into_response();
+    }
     let p = app.persist.lock().unwrap();
     let list: Vec<UserInfo> = p
         .users

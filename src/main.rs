@@ -19,8 +19,52 @@ use axum::http::header;
 use axum::Router;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tower_http::services::ServeDir;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use sha2::Digest;
 use utoipa::OpenApi;
+
+// Статика — внутри бинарника: «Настройки → Обновление» подменяет только бинарник, и с COPY static
+// в контейнере оказывался новый API со старым JS (вкладка «Пользователи» в AD-режиме и пр.).
+// В debug-сборке rust-embed читает файлы с диска — правки JS видны без пересборки.
+#[derive(rust_embed::RustEmbed)]
+#[folder = "static"]
+struct Static;
+
+/// файл из статики: "/" → index.html; ETag по содержимому, If-None-Match → 304
+fn static_file(path: &str, if_none_match: Option<&str>) -> Response {
+    let path = path.trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    let Some(f) = Static::get(path) else { return (StatusCode::NOT_FOUND, "not found").into_response() };
+    let data = f.data;
+    let etag = format!("\"{}\"", &format!("{:x}", sha2::Sha256::digest(data.as_ref()))[..32]);
+    let mime = mime_guess::from_path(path).first_raw().unwrap_or("application/octet-stream");
+    let headers = [(header::CONTENT_TYPE, HeaderValue::from_str(mime).unwrap()), (header::ETAG, HeaderValue::from_str(&etag).unwrap())];
+    if if_none_match.is_some_and(|v| v == etag || v == "*") {
+        return (StatusCode::NOT_MODIFIED, headers).into_response();
+    }
+    (StatusCode::OK, headers, data).into_response()
+}
+
+async fn static_handler(uri: Uri, headers: HeaderMap) -> Response {
+    static_file(uri.path(), headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_embedded_index_etag_404() {
+        let ok = static_file("/", None);
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert!(ok.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+        let etag = ok.headers()[header::ETAG].to_str().unwrap().to_string();
+        assert_eq!(static_file("/index.html", Some(&etag)).status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(static_file("/js/app-header.js", None).status(), StatusCode::OK);
+        assert_eq!(static_file("/nope.js", None).status(), StatusCode::NOT_FOUND);
+    }
+}
 use utoipa_swagger_ui::SwaggerUi;
 
 #[derive(OpenApi)]
@@ -263,8 +307,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v2/auth", post(compat::v2_auth))
         .route("/api/v2/auth/logout", post(compat::v2_logout))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
-        // статику не кэшируем: после обновления браузер не должен держать старые модули
-        .fallback_service(ServeDir::new("static").append_index_html_on_directories(true))
+        .fallback(static_handler)
         // ничего не кэшируем: после обновления браузер не должен держать старые модули
         .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
