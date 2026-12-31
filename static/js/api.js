@@ -23,27 +23,80 @@ async function req(method, url, body, raw = false) {
   return ct.includes('json') ? r.json() : r.text();
 }
 
+const q = (params) => {
+  const u = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') u.set(k, v);
+  const s = u.toString();
+  return s ? `?${s}` : '';
+};
+const T = (hash) => `/torrents/${encodeURIComponent(hash)}`;
+
+let meP = null; // промис /me (сбрасывается при новом входе — api.js грузится первым, слушатель сработает раньше прочих)
+document.addEventListener('auth-ok', () => { meP = null; });
 export const api = {
   login: (user, pass) => req('POST', '/login', { user, pass }),
   logout: () => req('POST', '/logout'),
-  torrents: (category) => req('GET', '/torrents' + (category ? `?category=${encodeURIComponent(category)}` : '')),
-  addTorrent: (magnet, category) => req('POST', '/torrents', { magnet, category: category || null }),
-  addTorrentFile: (file, category) => {
+  me: () => (meP ||= req('GET', '/me')), // кто я — кэшируем (нужно для сообщений)
+
+  // торренты
+  torrents: (category) => req('GET', '/torrents' + q({ category })),
+  torrent: (hash) => req('GET', T(hash)),
+  addTorrent: (magnet, category, tags = [], paused = false) =>
+    req('POST', '/torrents', { magnet, category: category || null, tags, paused }),
+  addTorrentFile: (file, category, tags = [], paused = false) => {
     const fd = new FormData();
     fd.append('file', file);
     if (category) fd.append('category', category);
+    if (tags.length) fd.append('tags', tags.join(','));
+    if (paused) fd.append('paused', 'true');
     return req('POST', '/torrents/file', fd);
   },
-  deleteTorrent: (hash, deleteFiles) => req('DELETE', `/torrents/${hash}?delete_files=${!!deleteFiles}`),
-  pause: (hash) => req('POST', `/torrents/${hash}/pause`),
-  resume: (hash) => req('POST', `/torrents/${hash}/resume`),
-  setCategory: (hash, category) => req('POST', `/torrents/${hash}/category`, { category }),
+  deleteTorrent: (hash, deleteFiles) => req('DELETE', `${T(hash)}?delete_files=${!!deleteFiles}`),
+  pause: (hash) => req('POST', `${T(hash)}/pause`),
+  resume: (hash) => req('POST', `${T(hash)}/resume`),
+  setCategory: (hash, category) => req('POST', `${T(hash)}/category`, { category }),
+  setTags: (hash, tags) => req('POST', `${T(hash)}/tags`, { tags }),
+  setLimits: (hash, limits) => req('POST', `${T(hash)}/limits`, { limits }),
+  setSpeed: (hash, dl_limit, up_limit, restart = false) => req('POST', `${T(hash)}/speed`, { dl_limit, up_limit, restart }),
+  setPriority: (hash, action) => req('POST', `${T(hash)}/priority`, { action }),
+  // детали
+  peers: (hash) => req('GET', `${T(hash)}/peers`),
+  trackers: (hash) => req('GET', `${T(hash)}/trackers`),
+  addTrackers: (hash, urls) => req('POST', `${T(hash)}/trackers`, { urls }),
+  removeTrackers: (hash, urls) => req('DELETE', `${T(hash)}/trackers`, { urls }),
+  torrentFiles: (hash) => req('GET', `${T(hash)}/files`),
+  setFiles: (hash, body) => req('POST', `${T(hash)}/files`, body),
+  exportTorrent: (hash) => req('GET', `${T(hash)}/torrent`, undefined, true),
+  // файл прямо из торрента (HTTP Range) — для <video>/<audio>, без скачивания на диск
+  streamUrl: (hash, file) => `${T(hash)}/stream/${file}`,
+
+  // категории / теги / трекеры
   categories: () => req('GET', '/categories'),
   addCategory: (name) => req('POST', '/categories', { name }),
   deleteCategory: (name) => req('DELETE', `/categories/${encodeURIComponent(name)}`),
-  files: (path) => req('GET', '/files' + (path ? `?path=${encodeURIComponent(path)}` : '')),
-  deleteFile: (path) => req('DELETE', `/files?path=${encodeURIComponent(path)}`),
-  me: () => req('GET', '/me'),
+  setCategoryLimits: (name, limits) => req('POST', `/categories/${encodeURIComponent(name)}/limits`, { limits }),
+  tags: () => req('GET', '/tags'),
+  addTag: (name) => req('POST', '/tags', { name }),
+  deleteTag: (name) => req('DELETE', `/tags/${encodeURIComponent(name)}`),
+  trackersMap: () => req('GET', '/trackers'),
+
+  // система
+  transfer: () => req('GET', '/transfer'),
+  setAlt: (on) => req('POST', '/transfer/alt', { on }),
+  setLimits: (body) => req('POST', '/transfer/limits', body),
+  settings: () => req('GET', '/settings'),
+  updateCheck: () => req('GET', '/api/update/check'),
+  qbtImport: (body) => req('POST', '/import/qbittorrent', body),
+  saveSettings: (s) => req('POST', '/settings', s),
+  log: (lastId = 0) => req('GET', '/log' + q({ last_id: lastId })),
+  stats: () => req('GET', '/stats'),
+  createTorrent: (body) => req('POST', '/torrents/create', body, true),
+
+  // файлы
+  files: (path) => req('GET', '/files' + q({ path })),
+  deleteFile: (path) => req('DELETE', '/files' + q({ path })),
+
+  // пользователи
   users: () => req('GET', '/users'),
   addUser: (user, pass, role) => req('POST', '/users', { user, pass, role }),
   deleteUser: (name) => req('DELETE', `/users/${encodeURIComponent(name)}`),

@@ -40,6 +40,9 @@
       - KRB5_KTNAME=FILE:/keytab/torrent.keytab
       - SEED_RATIO_LIMIT=${SEED_RATIO_LIMIT:-0}
       - SEED_TIME_MINUTES=${SEED_TIME_MINUTES:-0}
+      - PROXY_URL=${PROXY_URL:-}
+      - DHT_DISABLED=${DHT_DISABLED:-false}
+      - LSD_DISABLED=${LSD_DISABLED:-false}
     depends_on:
       service_samba_addc:
         condition: service_healthy

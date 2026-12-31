@@ -2,14 +2,94 @@ use crate::config::Config;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 
 pub const USER_RUNNING: &str = "running";
 pub const USER_PAUSED: &str = "paused";
 
+/// Лимиты раздачи (общая структура: глобально / на категорию / на торрент).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, utoipa::ToSchema)]
+pub struct ShareLimits {
+    /// 0 = без лимита
+    pub ratio: f64,
+    /// минут сидирования после завершения (0 = без лимита)
+    pub minutes: u64,
+    /// минут без исходящего трафика (0 = без лимита)
+    pub inactive_minutes: u64,
+    /// "stop" — пауза, "remove" — удалить с файлами (для всех подписчиков)
+    pub action: String,
+}
+
+impl Default for ShareLimits {
+    fn default() -> Self {
+        Self { ratio: 0.0, minutes: 0, inactive_minutes: 0, action: "stop".into() }
+    }
+}
+
+impl ShareLimits {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.ratio.is_finite() || self.ratio < 0.0 {
+            return Err("ratio must be a finite number >= 0".into());
+        }
+        if self.action != "stop" && self.action != "remove" {
+            return Err("action must be stop|remove".into());
+        }
+        Ok(())
+    }
+}
+
+/// Настройки сервиса (редактируются админом в UI; env-значения — дефолты).
+#[derive(Serialize, Deserialize, Clone, Debug, utoipa::ToSchema)]
+#[serde(default)]
+pub struct Settings {
+    /// байт/сек, 0 = без лимита
+    pub dl_limit_bps: u64,
+    pub up_limit_bps: u64,
+    /// «черепаха»: альтернативные лимиты
+    pub alt_dl_limit_bps: u64,
+    pub alt_up_limit_bps: u64,
+    pub alt_enabled: bool,
+    /// лимиты раздачи по умолчанию
+    pub share_limits: ShareLimits,
+    /// эмуляция очереди: 0 = без лимита
+    pub max_active_downloads: u32,
+    pub max_active_uploads: u32,
+    /// трекеры, добавляемые к каждому новому торренту
+    pub add_trackers: Vec<String>,
+    pub start_paused: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            dl_limit_bps: 0,
+            up_limit_bps: 0,
+            alt_dl_limit_bps: 10 * 1024 * 1024,
+            alt_up_limit_bps: 10 * 1024 * 1024,
+            alt_enabled: false,
+            share_limits: ShareLimits::default(),
+            max_active_downloads: 0,
+            max_active_uploads: 0,
+            add_trackers: Vec::new(),
+            start_paused: false,
+        }
+    }
+}
+
+impl Settings {
+    /// Активные в данный момент лимиты (обычные или «черепашьи»)
+    pub fn active_limits(&self) -> (u64, u64) {
+        if self.alt_enabled {
+            (self.alt_dl_limit_bps, self.alt_up_limit_bps)
+        } else {
+            (self.dl_limit_bps, self.up_limit_bps)
+        }
+    }
+}
+
 /// Всё наше сохранённое состояние. librqbit сам восстанавливает торренты
 /// (SessionPersistenceConfig::Json), здесь только то, чего он не знает:
-/// владельцы (подписчики), категории, локальные пользователи, секрет.
+/// владельцы (подписчики), категории, теги, лимиты, настройки, пользователи.
 #[derive(Serialize, Deserialize, Default)]
 pub struct Persisted {
     /// учётки: argon2-хеш + роль ("admin"|"user"). Для AD-юзеров hash = None.
@@ -21,9 +101,25 @@ pub struct Persisted {
     /// per-user категории
     #[serde(default)]
     pub categories: HashMap<String, Vec<String>>,
+    /// per-user лимиты раздачи на категорию: user -> категория -> лимиты
+    #[serde(default)]
+    pub category_limits: HashMap<String, HashMap<String, ShareLimits>>,
+    /// per-user теги
+    #[serde(default)]
+    pub tags: HashMap<String, Vec<String>>,
     /// hash -> запись о торренте
     #[serde(default)]
     pub torrents: HashMap<String, TorrentRec>,
+    #[serde(default)]
+    pub settings: Settings,
+    /// env-дефолты применены (иначе каждый старт перезапишет то, что админ настроил в UI)
+    #[serde(default)]
+    pub settings_initialized: bool,
+    /// суммарно скачано/отдано за всю жизнь сервиса
+    #[serde(default)]
+    pub alltime_dl: u64,
+    #[serde(default)]
+    pub alltime_ul: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -72,14 +168,54 @@ pub struct TorrentRec {
     /// только когда паузу хотят ВСЕ подписчики.
     #[serde(default)]
     pub user_states: HashMap<String, String>,
-    /// сид-лимит сработал: причина ("ratio"|"time"). Снимается resume'ом.
+    /// сработал лимит раздачи: причина ("ratio"|"time"|"inactive"). Снимается resume'ом.
     #[serde(default)]
     pub seeding_paused: Option<String>,
+    /// per-user теги: юзер -> [теги]
+    #[serde(default)]
+    pub tags: HashMap<String, Vec<String>>,
+    /// лимиты раздачи конкретно этого торрента (перекрывают категорию и глобальные)
+    #[serde(default)]
+    pub limits: Option<ShareLimits>,
+    /// лимиты скорости байт/сек (0 = без лимита). Применяются при добавлении/перезапуске.
+    #[serde(default)]
+    pub dl_limit: u64,
+    #[serde(default)]
+    pub up_limit: u64,
+    /// позиция в очереди: меньше = раньше (0 = по умолчанию, тогда по времени добавления)
+    #[serde(default)]
+    pub priority: u32,
+}
+
+impl TorrentRec {
+    pub fn new(id: usize, category: Option<String>, user: &str) -> Self {
+        Self {
+            id,
+            category,
+            subscribers: vec![user.to_string()],
+            added_at: now(),
+            completed_at: None,
+            user_states: HashMap::from([(user.to_string(), USER_RUNNING.to_string())]),
+            seeding_paused: None,
+            tags: HashMap::new(),
+            limits: None,
+            dl_limit: 0,
+            up_limit: 0,
+            priority: 0,
+        }
+    }
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
 }
 
 /// ponytail: нет fsync — write-to-temp + rename; потеря state.json при пропадании
 /// питания = торренты останутся (их помнит librqbit), подписчики слетят. Ок для дома.
-pub fn save(persist_dir: &PathBuf, data: &Persisted) -> anyhow::Result<()> {
+pub fn save(persist_dir: &Path, data: &Persisted) -> anyhow::Result<()> {
     let path = persist_dir.join("state.json");
     let tmp = persist_dir.join(".state.json.tmp");
     fs::write(&tmp, serde_json::to_string_pretty(data)?)?;
@@ -87,7 +223,7 @@ pub fn save(persist_dir: &PathBuf, data: &Persisted) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn load(persist_dir: &PathBuf) -> Persisted {
+pub fn load(persist_dir: &Path) -> Persisted {
     let path = persist_dir.join("state.json");
     fs::read(&path)
         .ok()
@@ -97,10 +233,12 @@ pub fn load(persist_dir: &PathBuf) -> Persisted {
 
 // --- чистые функции над Persisted (тестируются без движка) ---
 
-/// Категории пользователя; ancestors создаются автоматически ("a/b" -> "a", "a/b")
-pub fn category_add(p: &mut Persisted, user: &str, name: &str) {
+/// Категории пользователя; ancestors создаются автоматически ("a/b" -> "a", "a/b").
+/// Возвращает созданные (раньше не существовавшие) пути.
+pub fn category_add(p: &mut Persisted, user: &str, name: &str) -> Vec<String> {
     let list = p.categories.entry(user.to_string()).or_default();
     let mut parts: Vec<&str> = Vec::new();
+    let mut created = Vec::new();
     for part in name.split('/') {
         // ponytail: категория становится путём на диске — "..", "." и "\" наружу не пускаем
         if part.is_empty() || part == "." || part == ".." || part.contains('\\') {
@@ -109,18 +247,24 @@ pub fn category_add(p: &mut Persisted, user: &str, name: &str) {
         parts.push(part);
         let path = parts.join("/");
         if !list.contains(&path) {
-            list.push(path);
+            list.push(path.clone());
+            created.push(path);
         }
     }
+    list.sort();
+    created
 }
 
-/// Удалить категорию; торренты, на неё ссылающиеся, отвязываются.
+/// Удалить категорию; торренты, на неё ссылающиеся, отвязываются, лимиты стираются.
 pub fn category_delete(p: &mut Persisted, user: &str, name: &str) -> bool {
     let mut removed = false;
     if let Some(list) = p.categories.get_mut(user) {
         let before = list.len();
         list.retain(|c| c != name);
         removed = list.len() != before;
+    }
+    if let Some(m) = p.category_limits.get_mut(user) {
+        m.remove(name);
     }
     for rec in p.torrents.values_mut() {
         if rec.subscribers.contains(&user.to_string()) && rec.category.as_deref() == Some(name) {
@@ -137,6 +281,130 @@ pub fn category_matches(rec_category: Option<&str>, filter: &str) -> bool {
         None => false,
     }
 }
+
+/// Лимиты раздачи на категорию (только если категория существует у пользователя)
+pub fn category_set_limits(p: &mut Persisted, user: &str, name: &str, limits: ShareLimits) -> bool {
+    if !p.categories.get(user).map(|l| l.iter().any(|c| c == name)).unwrap_or(false) {
+        return false;
+    }
+    p.category_limits
+        .entry(user.to_string())
+        .or_default()
+        .insert(name.to_string(), limits);
+    true
+}
+
+// --- теги ---
+
+pub fn valid_tag_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && !s.contains(',')
+}
+
+/// Создать тег. false = уже есть или неверное имя.
+pub fn tag_add(p: &mut Persisted, user: &str, name: &str) -> bool {
+    if !valid_tag_name(name) {
+        return false;
+    }
+    let list = p.tags.entry(user.to_string()).or_default();
+    if list.iter().any(|t| t == name) {
+        return false;
+    }
+    list.push(name.to_string());
+    list.sort();
+    true
+}
+
+/// Удалить тег у пользователя (и из его торрентов). false = не было.
+pub fn tag_delete(p: &mut Persisted, user: &str, name: &str) -> bool {
+    let mut removed = false;
+    if let Some(list) = p.tags.get_mut(user) {
+        let before = list.len();
+        list.retain(|t| t != name);
+        removed = list.len() != before;
+    }
+    if removed {
+        for rec in p.torrents.values_mut() {
+            if let Some(t) = rec.tags.get_mut(user) {
+                t.retain(|x| x != name);
+            }
+        }
+    }
+    removed
+}
+
+/// Теги торрента с точки зрения пользователя
+pub fn torrent_tags(rec: &TorrentRec, user: &str) -> Vec<String> {
+    rec.tags.get(user).cloned().unwrap_or_default()
+}
+
+/// Заменить теги торрента для пользователя; отсутствующие в реестре создаются.
+pub fn set_torrent_tags(p: &mut Persisted, hash: &str, user: &str, tags: Vec<String>) -> bool {
+    let Some(rec) = p.torrents.get_mut(hash) else { return false };
+    if !rec.subscribers.iter().any(|s| s == user) {
+        return false;
+    }
+    let mut tags: Vec<String> = tags
+        .into_iter()
+        .filter(|t| valid_tag_name(t))
+        .collect();
+    tags.sort();
+    tags.dedup();
+    let registry = p.tags.entry(user.to_string()).or_default();
+    for t in &tags {
+        if !registry.contains(t) {
+            registry.push(t.clone());
+        }
+    }
+    registry.sort();
+    rec.tags.insert(user.to_string(), tags);
+    true
+}
+
+// --- лимиты раздачи ---
+
+/// Действующие лимиты торрента: свои > категории (владельца = первый подписчик) > глобальные.
+pub fn effective_limits(p: &Persisted, rec: &TorrentRec) -> ShareLimits {
+    rec.limits
+        .clone()
+        .or_else(|| {
+            let owner = rec.subscribers.first()?;
+            rec.category
+                .as_ref()
+                .and_then(|c| p.category_limits.get(owner).and_then(|m| m.get(c)))
+                .cloned()
+        })
+        .unwrap_or_else(|| p.settings.share_limits.clone())
+}
+
+// --- очередь ---
+
+/// Сместить приоритет торрентов на delta (насколько это возможно), как в qBittorrent.
+pub fn priority_shift(p: &mut Persisted, hashes: &[String], delta: i32, top: bool, bottom: bool) {
+    if top || bottom {
+        let (min, max) = p
+            .torrents
+            .values()
+            .map(|r| r.priority)
+            .fold((u32::MAX, 0), |(a, b), x| (a.min(x), b.max(x)));
+        for h in hashes {
+            if let Some(r) = p.torrents.get_mut(h) {
+                r.priority = if top { min.saturating_sub(1) } else { max + 1 };
+            }
+        }
+        return;
+    }
+    for h in hashes {
+        if let Some(r) = p.torrents.get_mut(h) {
+            if delta < 0 {
+                r.priority = r.priority.saturating_sub(delta.unsigned_abs());
+            } else {
+                r.priority = r.priority.saturating_add(delta as u32);
+            }
+        }
+    }
+}
+
+// --- подписки и пауза ---
 
 /// Подписка юзера на торрент (дедуп: один экземпляр файлов на всех).
 /// true = добавлен впервые в state (новый торрент).
@@ -180,11 +448,16 @@ pub fn user_resume(p: &mut Persisted, hash: &str, user: &str) -> bool {
     }
 }
 
-/// Общее желаемое состояние: работает, если ХОТЬ ОДИН подписчик хочет.
-fn desired_running(rec: &TorrentRec) -> bool {
+/// Общее желаемое состояние: работает, если ХОТ ОДИН подписчик хочет.
+pub fn desired_running(rec: &TorrentRec) -> bool {
     rec.subscribers
         .iter()
         .any(|s| rec.user_states.get(s).map(|v| v == USER_RUNNING).unwrap_or(true))
+}
+
+/// Движок должен работать: подписчики хотят и лимит не сработал.
+pub fn want_running(rec: &TorrentRec) -> bool {
+    desired_running(rec) && rec.seeding_paused.is_none()
 }
 
 /// Отписка. true = ещё есть подписчики (торрент живёт).
@@ -192,6 +465,7 @@ pub fn unsubscribe(p: &mut Persisted, hash: &str, user: &str) -> bool {
     let empty = if let Some(rec) = p.torrents.get_mut(hash) {
         rec.subscribers.retain(|s| s != user);
         rec.user_states.remove(user);
+        rec.tags.remove(user);
         rec.subscribers.is_empty()
     } else {
         return false;
@@ -216,30 +490,25 @@ pub fn user_add(p: &mut Persisted, user: &str, pass: &str, role: &str) -> Result
     if pass.len() < 4 {
         return Err("password too short (min 4)");
     }
-    let salt = argon2::password_hash::SaltString::generate(&mut rand_core::OsRng);
-    let hash = argon2::Argon2::default()
-        .hash_password(pass.as_bytes(), &salt)
-        .map_err(|_| "hash error")?
-        .to_string();
-    p.users.insert(
-        user.to_string(),
-        UserRec { hash: Some(hash), role: role.to_string() },
-    );
+    p.users.insert(user.to_string(), UserRec { hash: Some(hash_pass(pass)?), role: role.to_string() });
     Ok(())
+}
+
+fn hash_pass(pass: &str) -> Result<String, &'static str> {
+    let salt = argon2::password_hash::SaltString::generate(&mut rand_core::OsRng);
+    argon2::Argon2::default()
+        .hash_password(pass.as_bytes(), &salt)
+        .map_err(|_| "hash error")
+        .map(|h| h.to_string())
 }
 
 pub fn user_set_password(p: &mut Persisted, user: &str, pass: &str) -> Result<(), &'static str> {
     if pass.len() < 4 {
         return Err("password too short (min 4)");
     }
-    let salt = argon2::password_hash::SaltString::generate(&mut rand_core::OsRng);
-    let hash = argon2::Argon2::default()
-        .hash_password(pass.as_bytes(), &salt)
-        .map_err(|_| "hash error")?
-        .to_string();
     match p.users.get_mut(user) {
         Some(rec) => {
-            rec.hash = Some(hash);
+            rec.hash = Some(hash_pass(pass)?);
             Ok(())
         }
         None => Err("no such user"),
@@ -247,7 +516,7 @@ pub fn user_set_password(p: &mut Persisted, user: &str, pass: &str) -> Result<()
 }
 
 /// Удалить пользователя: отписка от всех его торрентов (опустевшие удаляются
-/// с файлами), его категории стираются. Ошибки:
+/// с файлами), его категории и теги стираются. Ошибки:
 /// "self" — нельзя удалить себя, "last admin" — нельзя оставить систему без админа.
 pub fn user_delete(p: &mut Persisted, actor: &str, user: &str) -> Result<Vec<usize>, &'static str> {
     if user == actor {
@@ -264,16 +533,16 @@ pub fn user_delete(p: &mut Persisted, actor: &str, user: &str) -> Result<Vec<usi
         .map(|(h, _)| h.clone())
         .collect();
     for h in hashes {
-        let still_used = unsubscribe(p, &h, user);
-        if !still_used {
-            if let Some(rec) = p.torrents.get(&h) {
-                orphaned.push(rec.id);
-            }
-            p.torrents.remove(&h);
+        // id берём ДО отписки — после неё записи может не остаться
+        let id = p.torrents.get(&h).map(|r| r.id);
+        if !unsubscribe(p, &h, user) {
+            orphaned.extend(id);
         }
     }
     p.users.remove(user);
     p.categories.remove(user);
+    p.category_limits.remove(user);
+    p.tags.remove(user);
     Ok(orphaned)
 }
 
@@ -291,17 +560,11 @@ pub fn role_on_login(p: &mut Persisted, user: &str, admins: &[String]) -> String
         // первый вход доменного пользователя
         None => {
             let role = if is_admin { "admin" } else { "user" };
-            p.users.insert(
-                user.to_string(),
-                UserRec { hash: None, role: role.into() },
-            );
+            p.users.insert(user.to_string(), UserRec { hash: None, role: role.into() });
             role.into()
         }
     }
 }
-
-use argon2::PasswordHasher;
-use rand_core::RngCore;
 
 pub fn init(config: &Config) -> anyhow::Result<Persisted> {
     fs::create_dir_all(&config.downloads_dir)?;
@@ -312,13 +575,18 @@ pub fn init(config: &Config) -> anyhow::Result<Persisted> {
     // Первый в LOCAL_USERS становится админом.
     if config.auth_mode == crate::config::AuthMode::Local && p.users.is_empty() {
         for (i, (user, pass)) in config.local_users.iter().enumerate() {
-            let _ = user_add(
-                &mut p,
-                user,
-                pass,
-                if i == 0 { "admin" } else { "user" },
-            );
+            let _ = user_add(&mut p, user, pass, if i == 0 { "admin" } else { "user" });
         }
+    }
+    // env-сид-лимиты — дефолт для настроек при первом старте; дальше правды в UI
+    if !p.settings_initialized {
+        p.settings.share_limits = ShareLimits {
+            ratio: config.seed_ratio_limit,
+            minutes: config.seed_time_minutes,
+            inactive_minutes: 0,
+            action: "stop".into(),
+        };
+        p.settings_initialized = true;
     }
     if p.secret_hex.is_none() {
         let mut buf = [0u8; 32];
@@ -329,6 +597,9 @@ pub fn init(config: &Config) -> anyhow::Result<Persisted> {
     Ok(p)
 }
 
+use argon2::PasswordHasher;
+use rand_core::RngCore;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,14 +608,18 @@ mod tests {
         Persisted::default()
     }
 
+    fn rec(id: usize, subs: &[&str]) -> TorrentRec {
+        let mut r = TorrentRec::new(id, None, "x");
+        r.subscribers = subs.iter().map(|s| s.to_string()).collect();
+        r.user_states.clear();
+        r
+    }
+
     #[test]
     fn ad_role_syncs_with_admins_list() {
         let mut s = p();
-        // первый вход доменного: из списка -> админ
         assert_eq!(role_on_login(&mut s, "ilnar", &["ilnar".into()]), "admin");
-        // убрали из списка -> при следующем входе понизился
         assert_eq!(role_on_login(&mut s, "ilnar", &[]), "user");
-        // локальный пользователь с паролем: роль из панели, ADMINS не трогает
         s.users.insert("admin".into(), UserRec { hash: Some("h".into()), role: "admin".into() });
         assert_eq!(role_on_login(&mut s, "admin", &[]), "admin");
     }
@@ -355,31 +630,20 @@ mod tests {
         category_add(&mut s, "u", "../../etc");
         assert_eq!(s.categories["u"], vec!["etc"]);
         category_add(&mut s, "u", "a/b/..\\x");
-        assert_eq!(s.categories["u"], vec!["etc", "a", "a/b"]);
+        assert_eq!(s.categories["u"], vec!["a", "a/b", "etc"]);
     }
 
     #[test]
     fn categories_nested_and_delete_detaches() {
         let mut s = p();
         category_add(&mut s, "u", "movies/action");
-        assert_eq!(
-            s.categories["u"],
-            vec!["movies".to_string(), "movies/action".to_string()]
-        );
-        s.torrents.insert(
-            "h1".into(),
-            TorrentRec {
-                id: 1,
-                category: Some("movies/action".into()),
-                subscribers: vec!["u".into()],
-                added_at: 0,
-                completed_at: None,
-                user_states: HashMap::new(),
-                seeding_paused: None,
-            },
-        );
+        assert_eq!(s.categories["u"], vec!["movies".to_string(), "movies/action".to_string()]);
+        s.torrents.insert("h1".into(), TorrentRec::new(1, Some("movies/action".into()), "u"));
+        assert!(category_set_limits(&mut s, "u", "movies/action", ShareLimits { ratio: 2.0, ..Default::default() }));
+        assert!(!category_set_limits(&mut s, "u", "nope", ShareLimits::default()));
         assert!(category_delete(&mut s, "u", "movies/action"));
         assert_eq!(s.torrents["h1"].category, None);
+        assert!(s.category_limits["u"].is_empty());
         assert!(!category_delete(&mut s, "u", "movies/action"));
     }
 
@@ -392,52 +656,90 @@ mod tests {
     }
 
     #[test]
+    fn tags_per_user_and_registry() {
+        let mut s = p();
+        assert!(tag_add(&mut s, "u", "hd"));
+        assert!(!tag_add(&mut s, "u", "hd"));
+        assert!(!tag_add(&mut s, "u", "a,b"));
+        s.torrents.insert("h".into(), rec(1, &["u", "w"]));
+        assert!(set_torrent_tags(&mut s, "h", "u", vec!["new".into(), "hd".into(), "hd".into()]));
+        assert_eq!(torrent_tags(&s.torrents["h"], "u"), vec!["hd", "new"]);
+        assert!(torrent_tags(&s.torrents["h"], "w").is_empty()); // чужие теги не видны
+        assert_eq!(s.tags["u"], vec!["hd", "new"]); // отсутствующий создан в реестре
+        assert!(set_torrent_tags(&mut s, "h", "u", vec![]));
+        assert!(torrent_tags(&s.torrents["h"], "u").is_empty());
+        set_torrent_tags(&mut s, "h", "u", vec!["hd".into()]);
+        assert!(tag_delete(&mut s, "u", "hd"));
+        assert!(torrent_tags(&s.torrents["h"], "u").is_empty()); // удалён и из торрента
+    }
+
+    #[test]
+    fn limits_resolution_torrent_over_category_over_global() {
+        let mut s = p();
+        s.settings.share_limits.ratio = 1.0;
+        category_add(&mut s, "u", "cat");
+        category_set_limits(&mut s, "u", "cat", ShareLimits { ratio: 2.0, ..Default::default() });
+        let mut r = TorrentRec::new(1, Some("cat".into()), "u");
+        assert_eq!(effective_limits(&s, &r).ratio, 2.0);
+        r.limits = Some(ShareLimits { ratio: 3.0, ..Default::default() });
+        assert_eq!(effective_limits(&s, &r).ratio, 3.0);
+        let r2 = TorrentRec::new(2, None, "u");
+        assert_eq!(effective_limits(&s, &r2).ratio, 1.0);
+        assert!(ShareLimits { ratio: -1.0, ..Default::default() }.validate().is_err());
+        assert!(ShareLimits { action: "boom".into(), ..Default::default() }.validate().is_err());
+    }
+
+    #[test]
+    fn queue_priority_shift() {
+        let mut s = p();
+        for (i, h) in ["a", "b", "c"].iter().enumerate() {
+            s.torrents.insert(h.to_string(), rec(i, &["u"]));
+        }
+        priority_shift(&mut s, &["b".into()], 0, true, false);
+        priority_shift(&mut s, &["a".into()], 0, false, true);
+        let mut order: Vec<(u32, &str)> = s.torrents.iter().map(|(h, r)| (r.priority, h.as_str())).collect();
+        order.sort();
+        assert_eq!(order.iter().map(|(_, h)| *h).collect::<Vec<_>>(), vec!["b", "c", "a"]);
+        priority_shift(&mut s, &["c".into()], 1, false, false);
+        assert_eq!(s.torrents["c"].priority, 1);
+    }
+
+    #[test]
     fn subscribe_dedups_and_unsubscribe_refcounts() {
         let mut s = p();
-        let rec = |subs: Vec<&str>| TorrentRec {
-            id: 1,
-            category: None,
-            subscribers: subs.iter().map(|s| s.to_string()).collect(),
-            added_at: 0,
-            completed_at: None,
-            user_states: HashMap::new(),
-            seeding_paused: None,
-        };
-        assert!(subscribe(&mut s, "h", rec(vec!["a"]), "a"));
-        assert!(!subscribe(&mut s, "h", rec(vec![]), "b")); // дедуп: второй юзер
+        assert!(subscribe(&mut s, "h", rec(1, &["a"]), "a"));
+        assert!(!subscribe(&mut s, "h", rec(1, &[]), "b"));
         assert_eq!(s.torrents["h"].subscribers, vec!["a", "b"]);
-        assert!(unsubscribe(&mut s, "h", "a")); // b ещё пользуется
+        assert_eq!(s.torrents["h"].user_states["b"], USER_RUNNING);
+        assert!(unsubscribe(&mut s, "h", "a"));
         assert!(s.torrents.contains_key("h"));
-        assert!(!unsubscribe(&mut s, "h", "b")); // последний — можно удалять
+        assert!(!unsubscribe(&mut s, "h", "b"));
         assert!(!s.torrents.contains_key("h"));
     }
 
     #[test]
     fn per_user_pause_engine_only_when_all_paused() {
         let mut s = p();
-        let rec = |subs: Vec<&str>| TorrentRec {
-            id: 1,
-            category: None,
-            subscribers: subs.iter().map(|s| s.to_string()).collect(),
-            added_at: 0,
-            completed_at: None,
-            user_states: HashMap::new(),
-            seeding_paused: None,
-        };
-        subscribe(&mut s, "h", rec(vec!["a"]), "a");
-        subscribe(&mut s, "h", rec(vec![]), "b");
-        // a ставит паузу — b хочет работать: движок НЕ на паузе
+        subscribe(&mut s, "h", rec(1, &["a"]), "a");
+        subscribe(&mut s, "h", rec(1, &[]), "b");
         assert!(user_pause(&mut s, "h", "a"));
-        // b тоже — теперь все на паузе: движку пауза
         assert!(!user_pause(&mut s, "h", "b"));
-        // a снял — движок снова работает
         assert!(user_resume(&mut s, "h", "a"));
-        // новый подписчик по умолчанию running -> тоже работает
-        subscribe(&mut s, "h", rec(vec![]), "c");
-        assert_eq!(s.torrents["h"].user_states["c"], USER_RUNNING);
-        // resume снимает сработавший сид-лимит
         s.torrents.get_mut("h").unwrap().seeding_paused = Some("ratio".into());
+        assert!(!want_running(&s.torrents["h"]));
         user_resume(&mut s, "h", "b");
         assert_eq!(s.torrents["h"].seeding_paused, None);
+        assert!(want_running(&s.torrents["h"]));
+    }
+
+    #[test]
+    fn settings_limits_switch_with_turtle_mode() {
+        let s = Settings { dl_limit_bps: 100, alt_dl_limit_bps: 10, alt_enabled: true, ..Default::default() };
+        assert_eq!(s.active_limits().0, 10);
+        let s = Settings { alt_enabled: false, ..s };
+        assert_eq!(s.active_limits().0, 100);
+        // старый state.json без settings — всё по умолчанию
+        let old: Persisted = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.settings.alt_dl_limit_bps, 10 * 1024 * 1024);
     }
 }

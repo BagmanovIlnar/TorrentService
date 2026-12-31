@@ -1,11 +1,16 @@
+# syntax=docker/dockerfile:1
 FROM rust:1-bookworm AS build
 WORKDIR /src
 # CARGO_FEATURES: "sso" для Kerberos SSO (нужны krb5-заголовки)
 ARG CARGO_FEATURES=""
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
-RUN if [ -n "$CARGO_FEATURES" ]; then cargo build --release --features "$CARGO_FEATURES"; \
-    else cargo build --release; fi
+# cargo-кэш (registry + target) переживает пересборки: после первой — ~1 мин вместо ~8
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    mkdir -p /app && if [ -n "$CARGO_FEATURES" ]; then cargo build --release --features "$CARGO_FEATURES"; \
+    else cargo build --release; fi \
+    && cp target/release/torrent-service /app/torrent-service
 
 FROM debian:bookworm-slim
 # curl — healthcheck; ca-certificates — https-трекеры;
@@ -13,8 +18,11 @@ FROM debian:bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates libgssapi-krb5-2 \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/target/release/torrent-service /app/torrent-service
+COPY --from=build /app/torrent-service /app/torrent-service
 COPY static /app/static
+# самообновление из браузера (Настройки → Обновление) подменяет бинарник: каталог и файл должны быть
+# доступны на запись пользователю 65534, иначе rename поверх работающего файла не пройдёт
+RUN chown 65534:65534 /app /app/torrent-service
 WORKDIR /app
 USER 65534
 EXPOSE 8280 6882 6882/udp

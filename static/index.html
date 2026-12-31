@@ -5,89 +5,279 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TorrentService</title>
   <style>
+    /* палитра и формы — как в hls-dl */
     :root {
-      --bg: #12141a;
-      --panel: #1a1d26;
-      --panel2: #21252f;
-      --border: #2e3341;
-      --text: #d8dbe2;
-      --muted: #7d8494;
-      --accent: #4f8cff;
-      --ok: #3fb96f;
-      --warn: #d9a53f;
-      --err: #e05252;
-      --radius: 8px;
+      --bg: #121212;
+      --panel: #181818;
+      --panel2: #1e1e1e;
+      --border: #2a2a2a;
+      --border2: #444;      /* рамки полей */
+      --text: #eee;
+      --muted: #888;
+      --dim: #666;          /* подсказки, второстепенное */
+      --accent: #7b6cff;
+      --accent-h: #8d7fff;
+      --ok: #3fb950;
+      --warn: #d29922;
+      --err: #ff7b72;
+      --radius: 6px;
+      --radius-lg: 10px;
+      --ctl: 32px;   /* каноничная высота поля/кнопки — всё в ровень */
     }
+    @media (max-width: 820px) { :root { --ctl: 36px; } }  /* палец толще */
+    html, body { height: 100%; }
     body {
       margin: 0; background: var(--bg); color: var(--text);
-      font: 14px/1.45 system-ui, -apple-system, sans-serif;
+      font: 14px/1.5 system-ui, -apple-system, sans-serif;
     }
+    /* уведомления (light DOM): тост снизу справа, «есть обновление» сверху справа — как в hls-dl */
+    .toast { position: fixed; bottom: 16px; right: 16px; background: #2a2a2a; border: 1px solid var(--border2); border-radius: var(--radius-lg); padding: 10px 16px; z-index: 200; transition: opacity .4s; max-width: min(460px, calc(100vw - 32px)); }
+    .toast.err { border-color: var(--err); color: #ff9b94; }
+    .upd { position: fixed; top: 12px; right: 12px; z-index: 150; max-width: min(460px, calc(100vw - 24px)); background: #1b1b1b; border: 1px solid var(--accent); border-radius: var(--radius-lg); padding: 10px 12px; display: flex; gap: 10px; align-items: center; box-shadow: 0 10px 30px #000a; }
+    .upd[hidden] { display: none; }
+    .upd .t { flex: 1; min-width: 0; }
+    .upd small { display: block; color: var(--muted); font-size: 12px; }
+    .upd a { color: var(--accent); }
+    .upd button, .toast button {
+      background: transparent; color: #ccc; border: 1px solid #666; border-radius: var(--radius); padding: 0 12px;
+      cursor: pointer; white-space: nowrap; line-height: 1.3; height: 30px; font: inherit;
+    }
+    .upd button:hover, .toast button:hover { border-color: #999; color: #fff; }
+    .upd button.primary, .toast button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .upd button.primary:hover { background: var(--accent-h); }
+    .upd button:disabled { opacity: .4; cursor: default; }
+    @media (max-width: 820px) { .upd { top: auto; bottom: 12px; left: 12px; } }
     #login-view[hidden], #app-view[hidden] { display: none; }
-    #app-view { display: flex; flex-direction: column; height: 100vh; }
+    #content > section[hidden] { display: none; }
+    #app-view { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
     #main { display: flex; flex: 1; min-height: 0; }
-    #sidebar { width: 260px; flex-shrink: 0; border-right: 1px solid var(--border); overflow-y: auto; }
-    #content { flex: 1; min-width: 0; overflow-y: auto; padding: 16px; }
-    #files-view[hidden] { display: none; }
+    #content { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+    #content > section { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+    #content > section > :first-child:not(torrent-list):not(file-browser):not(user-admin):not(log-view):not(stats-view):not(torrent-create) { flex-shrink: 0; }
+    .ctxmenu {
+      position: fixed; z-index: 1000; background: #1b1b1b; border: 1px solid #333;
+      border-radius: var(--radius-lg); padding: 4px; display: flex; flex-direction: column; min-width: 180px;
+      box-shadow: 0 8px 24px rgba(0,0,0,.5);
+    }
+    .ctxmenu button {
+      background: none; border: 0; color: var(--text); text-align: left; padding: 6px 10px;
+      border-radius: 5px; cursor: pointer; font: inherit; white-space: nowrap;
+    }
+    .ctxmenu button:hover:not(:disabled) { background: var(--panel2); }
+    .ctxmenu button:disabled { color: var(--muted); cursor: default; }
+    .ctxmenu .sep { height: 1px; background: var(--border); margin: 4px 2px; }
+    /* диалоги (light DOM): шапка / прокручиваемое тело / прижатый подвал */
+    dialog {
+      background: #1b1b1b; color: var(--text); border: 1px solid #333;
+      border-radius: var(--radius-lg); padding: 0; width: min(720px, 94vw); max-height: 90vh;
+      font: 14px/1.5 system-ui, -apple-system, sans-serif;
+    }
+    dialog[open] { display: flex; flex-direction: column; }
+    dialog::backdrop { background: rgba(0,0,0,.6); }
+    dialog > header { flex-shrink: 0; padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    dialog > header .x { background: transparent; border-color: transparent; }
+    dialog > header .x:hover { border-color: var(--border2); }
+    dialog > header .x { padding: 2px 10px; font-size: 14px; line-height: 1.4; }
+    dialog h1 { font-size: 16px; margin: 0; }
+    dialog .dlg-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px; }
+    dialog .dlg-foot {
+      display: flex; gap: 8px; justify-content: flex-end; padding: 12px 18px;
+      border-top: 1px solid var(--border); flex-shrink: 0;
+    }
+    dialog, dialog * { box-sizing: border-box; }
+    /* прокрутка везде тонкая и тёмная: светлая дорожка не просвечивает */
+    * { scrollbar-width: thin; scrollbar-color: var(--border2) transparent; } /* Firefox + новые Chrome/Safari */
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 5px; }
+    ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; } /* старые Safari: белая дорожка */
+    dialog input, dialog select, dialog textarea, dialog button { font: inherit; color: inherit; }
+    dialog input[type=text], dialog input[type=search], dialog input[type=number], dialog input[type=password], dialog input[type=url],
+    dialog select, dialog textarea {
+      background: var(--panel2); color: var(--text); border: 1px solid var(--border2);
+      border-radius: var(--radius); padding: 0 10px; outline: none; min-width: 0; width: 100%;
+    }
+    dialog input[type=text], dialog input[type=search], dialog input[type=number], dialog input[type=password], dialog input[type=url],
+    dialog select { height: var(--ctl); }
+    dialog textarea { padding: 8px 10px; resize: vertical; }
+    dialog input:focus, dialog select:focus, dialog textarea:focus { border-color: var(--accent); }
+    dialog input:disabled, dialog select:disabled, dialog textarea:disabled { opacity: .6; }
+    dialog input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+    /* кнопки как в hls-dl: обычная — «ghost» (прозрачная с рамкой), главная — «act» (акцент) */
+    dialog button, dialog .btn {
+      background: transparent; color: #ccc; border: 1px solid #666;
+      border-radius: var(--radius); padding: 0 12px; cursor: pointer; white-space: nowrap; line-height: 1.3; height: var(--ctl);
+    }
+    dialog button:hover, dialog .btn:hover { border-color: #999; color: #fff; }
+    dialog button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    dialog button.primary:hover { background: var(--accent-h); border-color: var(--accent-h); }
+    dialog button:disabled { opacity: .4; cursor: default; }
+    dialog button.danger { color: var(--err); border-color: var(--err); }
+    dialog button.link { background: none; border: 0; color: var(--accent); padding: 0; height: auto; }
+    dialog .grid > label { color: var(--muted); }
+    dialog .grid .hint { color: var(--dim); }
+    dialog .grid h3 { color: var(--muted); }
+    /* форма: подпись / поле — все поля одной колонки одной ширины, в ровень */
+    dialog .grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 14px; align-items: center; }
+    dialog .grid .check { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; color: var(--text); }
+    dialog .grid h3 {
+      grid-column: 1 / -1; font-size: 12px; color: var(--muted); margin: 6px 0 0; font-weight: 500;
+      text-transform: uppercase; letter-spacing: .4px;
+    }
+    dialog .grid h3:first-child { margin-top: 0; }
+    dialog .grid .full { grid-column: 1 / -1; }
+    dialog .grid .full.html { color: var(--muted); }
+    dialog .grid .full.html a { color: var(--accent); }
+    dialog .grid .full.html .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 6px; }
+    dialog .grid .full.html .st2 { color: var(--muted); font-size: 13px; }
+    dialog .grid .full.html .st2.err { color: var(--err); }
+    dialog .grid .full > label { display: block; margin-bottom: 4px; }
+    dialog .grid .hint { grid-column: 2; color: var(--muted); font-size: 12px; margin-top: -4px; }
+    /* PageControl: страницы слева, содержимое справа */
+    dialog .pc { display: flex; flex: 1; min-height: 0; }
+    dialog .pc-nav {
+      display: flex; flex-direction: column; gap: 2px; min-width: 170px; flex-shrink: 0;
+      padding-right: 14px; border-right: 1px solid var(--border);
+    }
+    dialog .pc-nav button { background: none; border: 0; text-align: left; padding: 0 10px; border-radius: 6px; color: var(--muted); }
+    dialog .pc-nav button { color: #ccc; }
+    dialog .pc-nav button:hover { border: 0; background: var(--panel2); color: #fff; }
+    dialog .pc-nav button.on { background: var(--accent); color: #fff; }
+    dialog .pc-pages { flex: 1; min-width: 0; padding-left: 16px; overflow: auto; }
+    dialog .pc-pages .page[hidden] { display: none; }
+    dialog .info-grid { display: grid; grid-template-columns: 110px 1fr; gap: 8px 14px; align-items: start; }
+    dialog .info-grid .k { color: var(--muted); }
+    dialog .info-grid .v { word-break: break-all; }
+    dialog .doc { color: #ddd; }
+    dialog .fail { color: var(--muted); margin: 0; padding: 16px 18px; }
+    dialog video { display: block; width: 100%; max-height: 80vh; background: #000; }
+    dialog audio { display: block; width: 100%; padding: 12px 16px; }
+    dialog .dlg-body > img { display: block; max-width: 100%; max-height: 80vh; margin: 0 auto; }
+    dialog iframe { display: block; width: 100%; height: min(80vh, 1100px); border: 0; } /* PDF — просмотрщик браузера */
+    dialog header .djvu-nav { display: flex; align-items: center; gap: 4px; margin: 0 10px 0 auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    dialog header .djvu-nav button { height: 26px; min-width: 26px; padding: 0 6px; }
+    dialog header .djvu-nav input { width: 58px; height: 26px; padding: 0 6px; text-align: right; -moz-appearance: textfield; appearance: textfield; }
+    dialog .djvu { margin: 0 auto; }
+    dialog .djvu img { display: block; width: 100%; height: auto; background: var(--border); margin: 0 0 12px; }
+    .book { font: 17px/1.65 Georgia, 'Times New Roman', serif; max-width: 720px; margin: 0 auto; }
+    .book p { margin: 0 0 .75em; text-indent: 1.5em; }
+    .book :is(h1, h2, h3, h4, h5, h6, .subtitle, .text-author, .date, .stanza) { text-indent: 0; margin: 1em 0 .5em; line-height: 1.3; }
+    .book h1 { font-size: 1.7em; } .book h2 { font-size: 1.45em; } .book h3 { font-size: 1.2em; } .book h4, .book h5, .book h6 { font-size: 1em; }
+    .book blockquote { margin: 0 0 1em 2em; font-style: italic; } .book .poem { font-style: normal; }
+    .book img { display: block; max-width: 100%; height: auto; margin: 0 auto 1em; }
+    .book a { color: var(--accent); }
+    dialog .doc { margin: 0; font: 12.5px/1.55 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; user-select: text; }
+    /* мобильный: PageControl — вкладки сверху, формы в одну колонку */
+    @media (max-width: 820px) {
+      dialog .pc { flex-direction: column; }
+      dialog .pc-nav {
+        flex-direction: row; overflow-x: auto; min-width: 0; padding: 0 0 8px;
+        border-right: 0; border-bottom: 1px solid var(--border);
+      }
+      dialog .pc-nav { scrollbar-width: none; }
+      dialog .pc-nav button { white-space: nowrap; }
+      dialog .pc-pages { padding: 8px 0 0; }
+      dialog .grid { grid-template-columns: 1fr; gap: 6px; }
+      dialog .grid .hint { grid-column: 1; margin-top: 0; }
+      dialog .grid .full, dialog .grid .check { grid-column: 1; }
+      dialog .grid > label { margin-top: 4px; }
+      dialog .info-grid { grid-template-columns: 90px 1fr; }
+      dialog { max-height: 92dvh; }
+    }
   </style>
 </head>
 <body>
   <div id="login-view"><login-form></login-form></div>
 
+  <div class="upd" id="upd" hidden><span class="t"></span><button class="primary" data-act="go" hidden>Обновить</button><button data-act="hide" title="скрыть до следующего захода">✕</button></div>
+  <div class="toast" id="toast" hidden></div>
+
   <div id="app-view" hidden>
     <app-header></app-header>
     <div id="main">
-      <div id="sidebar"><category-tree></category-tree></div>
+      <filter-sidebar id="sidebar"></filter-sidebar>
       <div id="content">
         <section id="torrents-view">
           <torrent-add></torrent-add>
           <torrent-list></torrent-list>
+          <torrent-details hidden></torrent-details>
         </section>
         <section id="files-view" hidden><file-browser></file-browser></section>
         <section id="users-view" hidden><user-admin></user-admin></section>
+        <section id="log-view" hidden><log-view></log-view></section>
+        <section id="stats-view" hidden><stats-view></stats-view></section>
+        <section id="create-view" hidden><torrent-create></torrent-create></section>
       </div>
     </div>
+    <status-bar></status-bar>
+    <settings-dialog></settings-dialog>
   </div>
 
   <script type="module" src="/js/api.js"></script>
+  <script type="module" src="/js/util.js"></script>
+  <script type="module" src="/js/ctxmenu.js"></script>
   <script type="module" src="/js/login-form.js"></script>
   <script type="module" src="/js/app-header.js"></script>
-  <script type="module" src="/js/category-tree.js"></script>
+  <script type="module" src="/js/sidebar.js"></script>
   <script type="module" src="/js/torrent-add.js"></script>
   <script type="module" src="/js/torrent-row.js"></script>
   <script type="module" src="/js/torrent-list.js"></script>
+  <script type="module" src="/js/torrent-details.js"></script>
   <script type="module" src="/js/file-browser.js"></script>
   <script type="module" src="/js/user-admin.js"></script>
+  <script type="module" src="/js/log-view.js"></script>
+  <script type="module" src="/js/stats-view.js"></script>
+  <script type="module" src="/js/torrent-create.js"></script>
+  <script type="module" src="/js/settings-dialog.js"></script>
+  <script type="module" src="/js/qbt-import.js"></script>
+  <script type="module" src="/js/update.js"></script>
+  <script type="module" src="/js/status-bar.js"></script>
   <script type="module">
     const loginView = document.getElementById('login-view');
     const appView = document.getElementById('app-view');
+    const views = ['torrents', 'files', 'users', 'log', 'stats', 'create'];
 
     function showApp() {
       loginView.hidden = true;
       appView.hidden = false;
-      document.querySelector('category-tree').load();
       document.querySelector('torrent-list').start();
+      document.querySelector('status-bar').start();
+      document.querySelector('filter-sidebar').load();
     }
     function showLogin() {
       appView.hidden = true;
       loginView.hidden = false;
       document.querySelector('torrent-list').stop();
+      document.querySelector('status-bar').stop();
     }
 
     document.addEventListener('auth-ok', showApp);
     document.addEventListener('auth-required', showLogin);
     document.addEventListener('logout', () => { location.reload(); });
 
-    // навигация: торренты / файлы
+    // навигация по вкладкам
     document.addEventListener('nav', (e) => {
-      document.getElementById('torrents-view').hidden = e.detail.view !== 'torrents';
-      document.getElementById('files-view').hidden = e.detail.view !== 'files';
-      document.getElementById('users-view').hidden = e.detail.view !== 'users';
-      if (e.detail.view === 'files') document.querySelector('file-browser').load();
-      if (e.detail.view === 'users') document.querySelector('user-admin').load();
+      for (const v of views) document.getElementById(`${v}-view`).hidden = v !== e.detail.view;
+      const q = (s) => document.querySelector(s);
+      q('filter-sidebar').classList.remove('open');
+      if (e.detail.view === 'files') q('file-browser').load(e.detail.path);
+      if (e.detail.view === 'users') q('user-admin').load();
+      if (e.detail.view === 'log') q('log-view').start(); else q('log-view').stop();
+      if (e.detail.view === 'stats') q('stats-view').start(); else q('stats-view').stop();
     });
-    // фильтр по категории
-    document.addEventListener('category-selected', (e) => {
-      document.querySelector('torrent-list').setCategory(e.detail.name);
+    // единый фильтр: {status, category, tags, tracker, search} — слушает torrent-list, счётчики — sidebar
+    document.addEventListener('filter-changed', (e) => {
+      document.querySelector('torrent-list').setFilter(e.detail);
+    });
+    // «только что добавили» — обновить список и сайдбар
+    document.addEventListener('torrents-changed', () => {
+      document.querySelector('torrent-list').refresh();
+      document.querySelector('filter-sidebar').refresh();
+    });
+    document.addEventListener('open-settings', () => document.querySelector('settings-dialog').open());
+    // мобильная панель фильтров: тап мимо неё закрывает (внутри панели и по шапке — не трогаем)
+    document.addEventListener('pointerdown', (e) => {
+      const sb = document.querySelector('filter-sidebar');
+      if (sb.classList.contains('open') && e.target !== sb && e.target.tagName !== 'APP-HEADER') sb.classList.remove('open');
     });
   </script>
 </body>

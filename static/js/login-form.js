@@ -1,32 +1,34 @@
 import { api } from './api.js';
+import { css } from './util.js';
 
 const tpl = document.createElement('template');
 tpl.innerHTML = `
 <style>
-  :host { display: flex; justify-content: center; padding-top: 18vh; }
+  ${css}
+  /* окно входа — как в hls-dl: карточка на градиенте */
+  :host { display: flex; align-items: center; justify-content: center; min-height: 100dvh; background: radial-gradient(1100px 500px at 75% -10%, #2a2350, #0c0c0e 70%); }
   form {
-    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
-    padding: 32px; width: 320px; display: flex; flex-direction: column; gap: 12px;
+    background: #1c1c1e; border: 1px solid #2e2e33; border-radius: 14px; padding: 28px;
+    width: min(320px, 92vw); display: grid; gap: 12px; box-shadow: 0 24px 70px #000c;
   }
-  h1 { font-size: 18px; margin: 0 0 8px; color: var(--text); }
-  input {
-    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 10px; font: inherit; outline: none;
-  }
+  .lb { font-size: 20px; font-weight: 700; color: var(--accent); letter-spacing: .5px; }
+  .lb small { display: block; font-size: 12px; font-weight: 400; color: #777; letter-spacing: 0; }
+  input { height: 40px; padding: 0 10px; }
+  button { height: auto; padding: 10px; }
+  @media (max-width: 820px) { :host { padding: 16px; } form { max-width: 100%; box-sizing: border-box; } }
   input:focus { border-color: var(--accent); }
-  button {
-    background: var(--accent); color: #fff; border: 0; border-radius: var(--radius);
-    padding: 10px; font: inherit; cursor: pointer;
-  }
-  button:disabled { opacity: .6; }
-  .err { color: var(--err); font-size: 13px; min-height: 16px; }
+  /* автозаполнение браузера не должно белить поле */
+  input:-webkit-autofill { -webkit-box-shadow: 0 0 0 1000px #1e1e1e inset; -webkit-text-fill-color: #eee; }
+  button.primary { border: 0; }
+  button.primary:hover { background: var(--accent-h); }
+  .err { color: #f85149; font-size: 13px; min-height: 18px; margin: 0; }
 </style>
 <form>
-  <h1>TorrentService</h1>
-  <input name="user" placeholder="Пользователь" autocomplete="username" required>
+  <div class="lb">⬇ TorrentService<small>мультипользовательский торрент-клиент</small></div>
+  <input name="user" type="text" placeholder="Пользователь" autocomplete="username" required>
   <input name="pass" type="password" placeholder="Пароль" autocomplete="current-password" required>
   <div class="err"></div>
-  <button>Войти</button>
+  <button class="primary">Войти</button>
 </form>`;
 
 class LoginForm extends HTMLElement {

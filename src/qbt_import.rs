@@ -1,0 +1,266 @@
+// Импорт торрентов из qBittorrent (WebUI API): что скачано/раздаётся, категории (= подпапки в загрузках),
+// теги, трекеры, приоритеты файлов и пауза. Файлы должны лежать там же, где их сложил qBittorrent
+// (или путь заменяется по префиксу), иначе librqbit перечитает их заново.
+use crate::api::{add_torrent, admin_only, App};
+use crate::auth::CurrentUser;
+use crate::torrent::AddOpts;
+use crate::state;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::time::Duration;
+
+#[derive(Deserialize)]
+pub struct ImportReq {
+    /// адрес WebUI, например http://192.168.1.37:8080
+    pub url: String,
+    pub user: String,
+    pub pass: String,
+    /// префикс пути в qBittorrent и чем заменить здесь (пусто — пути совпадают)
+    #[serde(default)]
+    pub map_from: String,
+    #[serde(default)]
+    pub map_to: String,
+    /// пропускать торренты, чьих файлов нет на диске
+    #[serde(default = "yes")]
+    pub skip_missing: bool,
+    /// данные — в папки категорий (downloads/<категория>/<имя>/), как здесь принято; у qBittorrent
+    /// категория часто просто метка при общем save_path — тогда готовые файлы переносятся (rename)
+    #[serde(default = "yes")]
+    pub move_to_category: bool,
+    /// остановленные в qBittorrent — добавить на паузе
+    #[serde(default = "yes")]
+    pub paused_as_paused: bool,
+    #[serde(default = "yes")]
+    pub trackers: bool,
+    #[serde(default = "yes")]
+    pub tags: bool,
+    /// файлы с приоритетом 0 в qBittorrent — не качать и здесь
+    #[serde(default = "yes")]
+    pub file_priority: bool,
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+struct QTorrent {
+    hash: String,
+    #[serde(default)]
+    infohash_v1: Option<String>,
+    name: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    save_path: String,
+    /// файл (одофайловый) или корневая папка (многофайловый)
+    #[serde(default)]
+    content_path: String,
+    #[serde(default)]
+    category: String,
+    /// метки через запятую
+    #[serde(default)]
+    tags: String,
+}
+
+#[derive(Deserialize)]
+struct QTracker {
+    url: String,
+}
+#[derive(Deserialize)]
+struct QFile {
+    priority: i32,
+}
+
+enum Outcome {
+    Added(bool),
+    Exists,
+    Skipped(String),
+}
+
+/// POST /import/qbittorrent — читает список у qBittorrent и добавляет каждый торрент как .torrent-файл
+/// (экспорт), чтобы не ждать метаданных и сохранить все трекеры.
+pub async fn import(admin: CurrentUser, State(app): State<App>, Json(req): Json<ImportReq>) -> Response {
+    if let Some(r) = admin_only(&app, &admin.0) {
+        return r;
+    }
+    match run(&app, &admin.0, &req).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    }
+}
+
+async fn run(app: &App, user: &str, req: &ImportReq) -> Result<Value, String> {
+    let base = req.url.trim().trim_end_matches('/').to_string();
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).build().map_err(|e| e.to_string())?;
+    // qBittorrent проверяет Referer у WebUI-запросов (Host header validation / CSRF); сессия — cookie SID
+    let login = client
+        .post(format!("{base}/api/v2/auth/login"))
+        .header("Referer", &base)
+        .form(&[("username", req.user.as_str()), ("password", req.pass.as_str())])
+        .send()
+        .await
+        .map_err(|e| format!("{base}: {}", crate::update::why(&e)))?;
+    if !login.status().is_success() {
+        return Err(format!("вход в qBittorrent: HTTP {}", login.status()));
+    }
+    let sid = login
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|s| s.to_string());
+    drop(login);
+    let auth = |r: reqwest::RequestBuilder| match &sid {
+        Some(c) => r.header(reqwest::header::COOKIE, c),
+        None => r,
+    };
+    // старые qBittorrent отвечают «Ok.», новые — 204 с cookie SID; вернее всего — что после входа пускает в API
+    if get(&client, &base, &auth, "/api/v2/app/version").await.is_err() {
+        return Err("вход в qBittorrent не удался: неверный логин или пароль".into());
+    }
+    let torrents: Vec<QTorrent> = serde_json::from_slice(&get(&client, &base, &auth, "/api/v2/torrents/info").await?)
+        .map_err(|e| format!("список торрентов: {e}"))?;
+    let (mut added, mut paused_n, mut exists, mut skipped) = (0, 0, 0, Vec::new());
+    for t in &torrents {
+        match one(app, user, req, &client, &base, &auth, t).await {
+            Ok(Outcome::Added(p)) => {
+                added += 1;
+                if p {
+                    paused_n += 1;
+                }
+            }
+            Ok(Outcome::Exists) => exists += 1,
+            Ok(Outcome::Skipped(why)) => skipped.push(json!({ "name": t.name, "reason": why })),
+            Err(e) => skipped.push(json!({ "name": t.name, "reason": e })),
+        }
+    }
+    tracing::info!("qBittorrent import: {added} добавлено ({paused_n} на паузе), {exists} уже было, {} пропущено", skipped.len());
+    Ok(json!({ "total": torrents.len(), "added": added, "paused": paused_n, "exists": exists, "skipped": skipped }))
+}
+
+type Auth<'a> = &'a (dyn Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder + Sync);
+
+async fn get(client: &reqwest::Client, base: &str, auth: Auth<'_>, path: &str) -> Result<Bytes, String> {
+    let r = auth(client.get(format!("{base}{path}")).header("Referer", base)).send().await.map_err(|e| crate::update::why(&e))?;
+    let st = r.status();
+    if !st.is_success() {
+        return Err(format!("{path}: HTTP {st}"));
+    }
+    r.bytes().await.map_err(|e| e.to_string())
+}
+
+async fn one(app: &App, user: &str, req: &ImportReq, client: &reqwest::Client, base: &str, auth: Auth<'_>, t: &QTorrent) -> Result<Outcome, String> {
+    // librqbit понимает только v1; у гибридных берём v1-хеш, чистые v2 пропускаем
+    let is_v1 = |h: &str| h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit());
+    let hash = t
+        .infohash_v1
+        .clone()
+        .filter(|h| is_v1(h))
+        .or_else(|| is_v1(&t.hash).then(|| t.hash.clone()))
+        .ok_or_else(|| "только BitTorrent v2 — librqbit не умеет".to_string())?;
+    // уже в сервисе: только подписка (и пауза, если так было у qBittorrent)
+    {
+        let mut p = app.persist.lock().unwrap();
+        let existing = p.torrents.get(&hash).map(|r| (r.id, r.category.clone(), r.subscribers.iter().any(|s| s == user)));
+        if let Some((id, category, subscribed)) = existing {
+            let mut changed = false;
+            if !subscribed {
+                state::subscribe(&mut p, &hash, state::TorrentRec::new(id, category, user), user);
+                changed = true;
+            }
+            if req.paused_as_paused && is_stopped(&t.state) {
+                state::user_pause(&mut p, &hash, user);
+                changed = true;
+            }
+            if changed {
+                app.save(&p);
+            }
+            return Ok(Outcome::Exists);
+        }
+    }
+    // где лежат данные: content_path (файл или корневая папка), с заменой префикса пути
+    let src = if t.content_path.is_empty() { format!("{}/{}", t.save_path.trim_end_matches('/'), t.name) } else { t.content_path.clone() };
+    let local = if !req.map_from.is_empty() && src.starts_with(&req.map_from) {
+        format!("{}{}", req.map_to, &src[req.map_from.len()..])
+    } else {
+        src.clone()
+    };
+    let rel = Path::new(&local).strip_prefix(&app.downloads_dir).map_err(|_| format!("вне каталога загрузок: {local}"))?.to_path_buf();
+    // librqbit кладёт данные в <папка>/<имя торрента>/ (или <папка>/<файл>) — как qBittorrent с подпапкой
+    let leaf = rel.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if leaf != t.name {
+        return Ok(Outcome::Skipped(format!("данные должны лежать в «{}/», сейчас {}", t.name, local)));
+    }
+    let qbt_cat = t.category.trim();
+    let by_folder = || rel.parent().map(|p| p.display().to_string()).filter(|s| !s.is_empty());
+    // категория здесь = подпапка загрузок: метку qBittorrent превращаем в папку, готовые файлы переносим
+    let category = if req.move_to_category && !qbt_cat.is_empty() { Some(qbt_cat.to_string()) } else { by_folder() };
+    let target = crate::torrent::torrent_dir(&app.downloads_dir, category.as_deref(), &t.name, false).join(&leaf);
+    if req.skip_missing && !Path::new(&local).exists() && !target.exists() {
+        return Ok(Outcome::Skipped(format!("файлов нет: {local}")));
+    }
+    if target != Path::new(&local) && Path::new(&local).exists() {
+        if target.exists() {
+            return Ok(Outcome::Skipped(format!("уже есть {} и {}", target.display(), local)));
+        }
+        if let Some(par) = target.parent() {
+            std::fs::create_dir_all(par).map_err(|e| format!("создать {}: {e}", par.display()))?;
+        }
+        std::fs::rename(&local, &target).map_err(|e| format!("перенести {local} → {}: {e}", target.display()))?;
+    }
+    let h = &t.hash;
+    let bytes = get(client, base, auth, &format!("/api/v2/torrents/export?hash={h}")).await.map_err(|e| format!("экспорт .torrent: {e}"))?;
+    let trackers: Vec<String> = if req.trackers {
+        let v: Vec<QTracker> = serde_json::from_slice(&get(client, base, auth, &format!("/api/v2/torrents/trackers?hash={h}")).await?)
+            .map_err(|e| format!("трекеры: {e}"))?;
+        v.into_iter().map(|x| x.url).filter(|u| !u.starts_with("**")).collect()
+    } else {
+        Vec::new()
+    };
+    let skip: Vec<usize> = if req.file_priority {
+        let v: Vec<QFile> = serde_json::from_slice(&get(client, base, auth, &format!("/api/v2/torrents/files?hash={h}")).await?)
+            .map_err(|e| format!("файлы: {e}"))?;
+        v.into_iter().enumerate().filter(|(_, f)| f.priority == 0).map(|(i, _)| i).collect()
+    } else {
+        Vec::new()
+    };
+    let tags: Vec<String> = if req.tags { t.tags.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect() } else { Vec::new() };
+    let paused = req.paused_as_paused && is_stopped(&t.state);
+    let opts = AddOpts { category, paused, trackers, ignore_start_paused: true, ..Default::default() };
+    let (hash, id) = add_torrent(app, user, librqbit::AddTorrent::from_bytes(bytes), &opts, tags).await.map_err(|e| format!("добавление: {e}"))?;
+    // приоритеты файлов — только после завершения начальной проверки (для большого торрента это минуты), поэтому в фоне
+    if !skip.is_empty() {
+        if let Some(t) = app.session.get(id.into()) {
+            let n = t.with_metadata(|m| m.file_infos.len()).unwrap_or(0);
+            let wanted: std::collections::HashSet<usize> = (0..n).filter(|i| !skip.contains(i)).collect();
+            let app = app.clone();
+            tokio::spawn(async move {
+                let _ = t.wait_until_initialized().await;
+                crate::torrent::set_wanted_files(&app, &t, wanted).await.ok();
+            });
+        }
+    }
+    if paused {
+        let desired = {
+            let mut p = app.persist.lock().unwrap();
+            let d = state::user_pause(&mut p, &hash, user);
+            app.save(&p);
+            d
+        };
+        if !desired {
+            crate::torrent::pause(&app.session, id).await.ok();
+        }
+    }
+    Ok(Outcome::Added(paused))
+}
+
+/// stopped*/paused* (и ошибки/пропавшие файлы) в qBittorrent = не раздаётся сейчас
+fn is_stopped(s: &str) -> bool {
+    s.starts_with("stopped") || s.starts_with("paused") || s == "error" || s == "missingFiles"
+}

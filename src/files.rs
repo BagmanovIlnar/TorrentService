@@ -7,6 +7,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use tower::ServiceExt;
 use std::time::UNIX_EPOCH;
 
 /// Разрешить путь только внутри DOWNLOADS_DIR: canonicalize закрывает и "../",
@@ -35,81 +36,119 @@ pub struct EntryInfo {
     pub size: u64,
     /// unix epoch
     pub modified: u64,
+    /// для каталога: относительный путь первого видеофайла внутри (кадр для плитки)
+    pub preview: Option<String>,
 }
+
+/// Скачать/удалить/посмотреть можно только существующий путь внутри DOWNLOADS_DIR
+fn resolve(app: &App, rel: &str) -> Result<PathBuf, Response> {
+    let root = app.downloads_dir.canonicalize().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())?;
+    resolve_safe(&root, &app.downloads_dir, rel).map_err(|_| StatusCode::FORBIDDEN.into_response())
+}
+
+fn is_video(name: &str) -> bool {
+    matches!(
+        name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref(),
+        Some("mp4" | "m4v" | "mkv" | "webm" | "mov" | "ts" | "avi" | "mpg" | "mpeg" | "wmv" | "flv")
+    )
+}
+
+/// Первый видеофайл внутри каталога (глубина ≤ 2, ≤ 500 записей) — кадр для плитки папки;
+/// иначе плитка огромной папки заставила бы обойти всё дерево. Предпочитаем то, что браузер
+/// играет сам (mp4/mkv/…) — кадр рисует браузер, а не ffmpeg.
+fn find_preview(root: &Path, dir: &Path) -> Option<String> {
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut seen = 0usize;
+    let (mut any, mut playable) = (None, None);
+    'walk: while let Some((d, depth)) = stack.pop() {
+        for entry in fs::read_dir(d).ok()?.flatten() {
+            seen += 1;
+            if seen > 500 {
+                break 'walk;
+            }
+            let Ok(ty) = entry.file_type() else { continue };
+            let p = entry.path();
+            if ty.is_dir() {
+                if depth < 2 {
+                    stack.push((p, depth + 1));
+                }
+            } else if is_video(&p.to_string_lossy()) {
+                let rel = p.strip_prefix(root).ok().map(|r| r.to_string_lossy().to_string());
+                if PLAYABLE.contains(&p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str()) {
+                    playable = rel;
+                    break 'walk;
+                }
+                any = any.or(rel);
+            }
+        }
+    }
+    playable.or(any)
+}
+
+const PLAYABLE: &[&str] = &["mp4", "m4v", "webm", "mov", "mkv"];
 
 /// GET /files — содержимое каталога в downloads/
 #[utoipa::path(get, path = "/files", params(FilesQuery), responses((status = 200, body = [EntryInfo]), (status = 403)))]
-pub async fn get_files(
-    _user: CurrentUser,
-    State(app): State<App>,
-    Query(q): Query<FilesQuery>,
-) -> Response {
+pub async fn get_files(_user: CurrentUser, State(app): State<App>, Query(q): Query<FilesQuery>) -> Response {
+    let dir = match resolve(&app, q.path.as_deref().unwrap_or("")) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     let root = match app.downloads_dir.canonicalize() {
         Ok(r) => r,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let dir = match resolve_safe(&root, &app.downloads_dir, q.path.as_deref().unwrap_or("")) {
-        Ok(p) => p,
-        Err(_) => return StatusCode::FORBIDDEN.into_response(),
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return (StatusCode::BAD_REQUEST, "not a directory").into_response();
     };
     let mut entries = Vec::new();
-    let rd = match fs::read_dir(&dir) {
-        Ok(rd) => rd,
-        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-    };
     for entry in rd.flatten() {
-        let meta = match entry.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        let name = entry.file_name().to_string_lossy().to_string();
-        let rel = match entry.path().strip_prefix(&root) {
-            Ok(r) => r.to_string_lossy().to_string(),
-            Err(_) => continue,
-        };
+        let Ok(meta) = entry.metadata() else { continue };
+        let Some(rel) = entry.path().strip_prefix(&root).ok().map(|r| r.to_string_lossy().to_string()) else { continue };
+        let is_dir = meta.is_dir();
         entries.push(EntryInfo {
-            name,
+            name: entry.file_name().to_string_lossy().to_string(),
             path: rel,
-            is_dir: meta.is_dir(),
+            is_dir,
             size: meta.len(),
-            modified: meta
-                .modified()
-                .ok()
-                .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
+            modified: meta.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0),
+            preview: if is_dir { find_preview(&root, &entry.path()) } else { None },
         });
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
     Json(entries).into_response()
 }
 
+/// GET /file?path= — содержимое файла; Range поддерживается (перемотка видео в браузере)
+#[utoipa::path(get, path = "/file", params(FilesQuery), responses((status = 200), (status = 206), (status = 403), (status = 404)))]
+pub async fn get_file(_user: CurrentUser, State(app): State<App>, Query(q): Query<FilesQuery>, req: axum::extract::Request) -> Response {
+    let path = match resolve(&app, q.path.as_deref().unwrap_or("")) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if !path.is_file() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    // ServeFile из tower-http: Range/If-Range/HEAD и Content-Type по расширению
+    match tower_http::services::ServeFile::new(&path).oneshot(req).await {
+        Ok(r) => r.map(axum::body::Body::new), // Err = Infallible
+    }
+}
+
 /// DELETE /files — удалить файл или каталог (рекурсивно)
 #[utoipa::path(delete, path = "/files", params(FilesQuery), responses((status = 200), (status = 403), (status = 404)))]
-pub async fn delete_file(
-    _user: CurrentUser,
-    State(app): State<App>,
-    Query(q): Query<FilesQuery>,
-) -> Response {
+pub async fn delete_file(_user: CurrentUser, State(app): State<App>, Query(q): Query<FilesQuery>) -> Response {
     let Some(rel) = q.path.filter(|p| !p.trim().is_empty()) else {
         return (StatusCode::BAD_REQUEST, "path required").into_response();
     };
-    let root = match app.downloads_dir.canonicalize() {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    };
-    let target = match resolve_safe(&root, &app.downloads_dir, &rel) {
+    let target = match resolve(&app, &rel) {
         Ok(p) => p,
-        Err(_) => return StatusCode::FORBIDDEN.into_response(),
+        Err(r) => return r,
     };
-    if target == root {
+    if target == app.downloads_dir.canonicalize().unwrap_or_default() {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let res = if target.is_dir() {
-        fs::remove_dir_all(&target)
-    } else {
-        fs::remove_file(&target)
-    };
+    let res = if target.is_dir() { fs::remove_dir_all(&target) } else { fs::remove_file(&target) };
     match res {
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND.into_response(),
@@ -143,6 +182,30 @@ mod tests {
             std::os::unix::fs::symlink("/etc", tmp.join("evil")).unwrap();
             assert!(resolve_safe(&root, &tmp, "evil/passwd").is_err());
         }
+        fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn preview_is_first_video_inside() {
+        assert!(is_video("A.MKV") && is_video("x.ts") && !is_video("a.mp3") && !is_video("mkv"));
+        let tmp = std::env::temp_dir().join(format!("ts_prev_{}", std::process::id()));
+        fs::create_dir_all(tmp.join("movies/film")).unwrap();
+        fs::create_dir_all(tmp.join("empty")).unwrap();
+        fs::write(tmp.join("movies/a.txt"), "x").unwrap();
+        fs::write(tmp.join("movies/film/b.mp4"), "x").unwrap();
+        // macOS: /tmp — симлинк на /private/tmp, работаем с каноническим путём
+        let tmp = tmp.canonicalize().unwrap();
+        let root = tmp.clone();
+        assert_eq!(find_preview(&root, &tmp.join("movies")).as_deref(), Some("movies/film/b.mp4"));
+        // предпочитаем проигрываемое браузером: .ts рядом — но вернём .mkv; только .ts — вернём его
+        fs::create_dir_all(tmp.join("mixed/sub")).unwrap();
+        fs::create_dir_all(tmp.join("tsonly")).unwrap();
+        fs::write(tmp.join("mixed/a.ts"), "x").unwrap();
+        fs::write(tmp.join("mixed/sub/b.mkv"), "x").unwrap();
+        fs::write(tmp.join("tsonly/c.ts"), "x").unwrap();
+        assert_eq!(find_preview(&root, &tmp.join("mixed")).as_deref(), Some("mixed/sub/b.mkv"));
+        assert_eq!(find_preview(&root, &tmp.join("tsonly")).as_deref(), Some("tsonly/c.ts"));
+        assert_eq!(find_preview(&root, &tmp.join("empty")), None);
         fs::remove_dir_all(&tmp).ok();
     }
 }
