@@ -87,6 +87,7 @@ export const api = {
   settings: () => req('GET', '/settings'),
   updateCheck: () => req('GET', '/api/update/check'),
   qbtImport: (body) => req('POST', '/import/qbittorrent', body),
+  qbtImportStatus: () => req('GET', '/import/qbittorrent'),
   saveSettings: (s) => req('POST', '/settings', s),
   log: (lastId = 0) => req('GET', '/log' + q({ last_id: lastId })),
   stats: () => req('GET', '/stats'),

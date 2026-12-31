@@ -10,7 +10,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
@@ -85,15 +85,64 @@ enum Outcome {
     Skipped(String),
 }
 
-/// POST /import/qbittorrent — читает список у qBittorrent и добавляет каждый торрент как .torrent-файл
-/// (экспорт), чтобы не ждать метаданных и сохранить все трекеры.
-/// Доступен любому пользователю: импортированные торренты подписываются на того, кто импортирует
-/// (тот же принцип, что при обычном добавлении).
-pub async fn import(user: CurrentUser, State(app): State<App>, Json(req): Json<ImportReq>) -> Response {
-    match run(&app, &user.0, &req).await {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+/// Ход импорта: один на процесс (второй запрос — 409). Итог остаётся до следующего запуска — UI покажет его и после F5.
+#[derive(Clone, Default, Serialize)]
+pub struct Progress {
+    running: bool,
+    total: usize,
+    done: usize,
+    /// имя текущего торрента (или «вход в qBittorrent…»)
+    current: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+static PROGRESS: std::sync::Mutex<Option<Progress>> = std::sync::Mutex::new(None);
+
+fn progress(f: impl FnOnce(&mut Progress)) {
+    if let Some(p) = PROGRESS.lock().unwrap().as_mut() {
+        f(p);
     }
+}
+
+/// false — импорт уже идёт
+fn begin() -> bool {
+    let mut g = PROGRESS.lock().unwrap();
+    if g.as_ref().is_some_and(|p| p.running) {
+        return false;
+    }
+    *g = Some(Progress { running: true, current: "вход в qBittorrent…".into(), ..Default::default() });
+    true
+}
+
+/// POST /import/qbittorrent — запускает импорт в фоне и отвечает сразу; ход — GET (он же переживает обрыв
+/// соединения: раньше весь импорт был одним запросом, прокси рвал его на таймауте, а с ним и сам импорт).
+/// Читает список у qBittorrent и добавляет каждый торрент как .torrent-файл (экспорт), чтобы не ждать
+/// метаданных и сохранить все трекеры. Доступен любому пользователю: импортированные торренты подписываются
+/// на того, кто импортирует (тот же принцип, что при обычном добавлении).
+pub async fn import(user: CurrentUser, State(app): State<App>, Json(req): Json<ImportReq>) -> Response {
+    if !begin() {
+        return (StatusCode::CONFLICT, "импорт уже идёт").into_response();
+    }
+    let (app, user) = (app.clone(), user.0);
+    tokio::spawn(async move {
+        let r = run(&app, &user, &req).await;
+        progress(|p| {
+            p.running = false;
+            p.current.clear();
+            match r {
+                Ok(v) => p.result = Some(v),
+                Err(e) => p.error = Some(e),
+            }
+        });
+    });
+    Json(json!({ "started": true })).into_response()
+}
+
+/// GET /import/qbittorrent — ход импорта {running, total, done, current, result?, error?} или null
+pub async fn status() -> Json<Option<Progress>> {
+    Json(PROGRESS.lock().unwrap().clone())
 }
 
 async fn run(app: &App, user: &str, req: &ImportReq) -> Result<Value, String> {
@@ -127,10 +176,12 @@ async fn run(app: &App, user: &str, req: &ImportReq) -> Result<Value, String> {
     }
     let torrents: Vec<QTorrent> = serde_json::from_slice(&get(&client, &base, &auth, "/api/v2/torrents/info").await?)
         .map_err(|e| format!("список торрентов: {e}"))?;
+    progress(|p| p.total = torrents.len());
     // папка qBittorrent (смонтирована read-only), откуда копируются данные, которых нет в загрузках; пусто — не копировать
     let copy_from = std::env::var("QBT_COPY_FROM").unwrap_or_default().trim().trim_end_matches('/').to_string();
     let (mut added, mut paused_n, mut copied, mut exists, mut skipped) = (0, 0, 0, 0, Vec::new());
     for t in &torrents {
+        progress(|p| p.current = t.name.clone());
         match one(app, user, req, &client, &base, &auth, &copy_from, t).await {
             Ok(Outcome::Copied(p)) => {
                 copied += 1;
@@ -145,6 +196,7 @@ async fn run(app: &App, user: &str, req: &ImportReq) -> Result<Value, String> {
             Ok(Outcome::Skipped(why)) => skipped.push(json!({ "name": t.name, "reason": why })),
             Err(e) => skipped.push(json!({ "name": t.name, "reason": e })),
         }
+        progress(|p| p.done += 1);
     }
     tracing::info!("qBittorrent import: {added} добавлено ({paused_n} на паузе, {copied} скопировано), {exists} уже было, {} пропущено", skipped.len());
     Ok(json!({ "total": torrents.len(), "added": added, "paused": paused_n, "copied": copied, "exists": exists, "skipped": skipped }))
@@ -324,5 +376,17 @@ mod tests {
         assert!(inside(Path::new("movies/Film")));
         assert!(!inside(Path::new("../state")) && !inside(Path::new("movies/../x")));
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn second_import_is_refused_until_first_ends() {
+        assert!(begin());
+        assert!(!begin());
+        progress(|p| {
+            p.done = 1;
+            p.running = false;
+        });
+        assert!(begin());
+        progress(|p| p.running = false);
     }
 }

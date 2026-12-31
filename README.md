@@ -150,7 +150,8 @@ GET /transfer, POST /transfer/alt, POST /transfer/limits
 GET/POST /settings (POST — админ), GET /log?last_id=, GET /stats, POST /torrents/create
 GET/DELETE /files?path=, GET /file?path= (Range), GET /me, /users…, /health, /login, /logout
 GET  /torrents/{hash}/stream/{file} (Range) — файл из торрента для <video>/<audio>
-POST /import/qbittorrent {url, user, pass, map_from, map_to, …} → {added, paused, exists, skipped[]}
+POST /import/qbittorrent {url, user, pass, map_from, map_to, …} → {started} (импорт идёт в фоне; повторный — 409)
+GET  /import/qbittorrent → {running, total, done, current, result?, error?} — ход и итог последнего импорта
 GET  /api/version (без входа), GET /api/update/check, POST /api/update/apply (админ)
 ```
 

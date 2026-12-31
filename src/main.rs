@@ -231,7 +231,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/stats", get(system::get_stats))
         .route("/files", get(files::get_files).delete(files::delete_file))
         .route("/file", get(files::get_file))
-        .route("/import/qbittorrent", post(qbt_import::import))
+        .route("/import/qbittorrent", get(qbt_import::status).post(qbt_import::import))
         .route("/api/update/check", get(update::update_check))
         .route("/api/update/apply", post(update::update_apply))
         .route("/me", get(api::get_me))
