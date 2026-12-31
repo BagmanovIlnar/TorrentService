@@ -93,6 +93,9 @@ pub struct Progress {
     done: usize,
     /// имя текущего торрента (или «вход в qBittorrent…»)
     current: String,
+    /// живые счётчики за прошлые торренты (итог — в result)
+    added: usize,
+    skipped: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,14 +190,22 @@ async fn run(app: &App, user: &str, req: &ImportReq) -> Result<Value, String> {
                 copied += 1;
                 added += 1;
                 paused_n += p as usize;
+                progress(|p| p.added += 1);
             }
             Ok(Outcome::Added(p)) => {
                 added += 1;
                 paused_n += p as usize;
+                progress(|p| p.added += 1);
             }
             Ok(Outcome::Exists) => exists += 1,
-            Ok(Outcome::Skipped(why)) => skipped.push(json!({ "name": t.name, "reason": why })),
-            Err(e) => skipped.push(json!({ "name": t.name, "reason": e })),
+            Ok(Outcome::Skipped(why)) => {
+                skipped.push(json!({ "name": t.name, "reason": why }));
+                progress(|p| p.skipped += 1);
+            }
+            Err(e) => {
+                skipped.push(json!({ "name": t.name, "reason": e }));
+                progress(|p| p.skipped += 1);
+            }
         }
         progress(|p| p.done += 1);
     }

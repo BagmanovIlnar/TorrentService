@@ -14,6 +14,8 @@ tpl.innerHTML = `
   .tabs button { color: #ccc; }
   .tabs button.active { background: var(--accent); color: #fff; }
   .tabs button:hover { background: var(--panel2); color: #fff; }
+  button.busy { color: var(--accent); border-color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .45; } }
   .user { color: var(--muted); margin-left: 8px; }
   .user b { color: var(--text); font-weight: 500; }
   .menu { display: none; }
@@ -63,6 +65,14 @@ class AppHeader extends HTMLElement {
     }).catch(() => {});
     checkAdmin();
     document.addEventListener('auth-ok', checkAdmin);
+    // идёт импорт из qBittorrent — кнопка ⇩ светится и считает; клик открывает ход, а не форму
+    document.addEventListener('import-progress', (e) => {
+      const b = this.shadowRoot.querySelector('[data-act=import]');
+      const p = e.detail;
+      b.classList.toggle('busy', !!p);
+      b.textContent = p ? `⇩ ${p.done}/${p.total}` : '⇩ qBittorrent';
+      b.title = p ? 'Идёт импорт из qBittorrent — нажмите, чтобы посмотреть ход' : 'Импорт торрентов из qBittorrent';
+    });
     this.shadowRoot.addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b) return;
