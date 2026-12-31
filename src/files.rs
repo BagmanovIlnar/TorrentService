@@ -196,6 +196,13 @@ pub async fn get_files(user: CurrentUser, State(app): State<App>, Query(q): Quer
         if sh.is_dir() {
             entries.push(EntryInfo { name: "shared".into(), path: "shared".into(), is_dir: true, size: 0, modified: 0, preview: find_preview(&sh, &sh).map(|r| format!("shared/{r}")), owners: vec![] });
         }
+        // админу — папка каждого пользователя (<user>/downloads, <user>/torrents), создаём заранее, чтобы корень не был пустым,
+        // пока никто ещё ничего не добавил
+        if is_admin {
+            for u in user_names.iter().filter(|u| **u != user.0) {
+                fs::create_dir_all(user_root(&root, u)).ok();
+            }
+        }
     }
     let Ok(rd) = fs::read_dir(&dir) else {
         return Json(entries).into_response();
@@ -209,6 +216,8 @@ pub async fn get_files(user: CurrentUser, State(app): State<App>, Query(q): Quer
         }
         let rel = full(&name);
         let is_dir = meta.is_dir();
+        // папка пользователя в корне — помечаем владельцем, чтобы в «Файлах» было видно, чьё это
+        let whose = if asked.is_empty() && is_admin && user_names.contains(&name) { vec![name.clone()] } else { owners(&cps, &rel) };
         entries.push(EntryInfo {
             name,
             path: rel.clone(),
@@ -216,7 +225,7 @@ pub async fn get_files(user: CurrentUser, State(app): State<App>, Query(q): Quer
             size: meta.len(),
             modified: meta.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0),
             preview: if is_dir { find_preview(&dir, &entry.path()).map(|r| full(&r)) } else { None },
-            owners: owners(&cps, &rel),
+            owners: whose,
         });
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
