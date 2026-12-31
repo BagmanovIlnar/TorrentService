@@ -78,7 +78,7 @@ PDF открывает сам браузер (встроенный просмо�
 ## Запуск (dev)
 
 ```sh
-cp .env.example .env          # задать SECRET (openssl rand -hex 32)
+cp .env.example .env          # SECRET можно не задавать: ключ сессий генерится сам и хранится в /state
 docker compose up --build     # http://localhost:8280
 ```
 
@@ -87,7 +87,8 @@ docker compose up --build     # http://localhost:8280
 1. В `home_server` сервис уже описан (`service_torrent_service`): сборка прямо из github
    (`context: https://github.com/BagmanovIlnar/TorrentService.git`), исходники копировать не нужно.
    `docker-compose.home.yml` — справочный фрагмент, откуда взят блок
-2. В `.env` домашнего сервера: `SECRET`, `ADMINS` (порты `TORRENT_HTTP_PORT`/`TORRENT_BT_PORT` необязательны, default 8280/6882)
+2. В `.env` домашнего сервера ничего не обязательно: вход через AD, ключ сессий генерится сам;
+   при желании `ADMINS` (порты `TORRENT_HTTP_PORT`/`TORRENT_BT_PORT` необязательны, default 8280/6882)
 3. DNS сервиса — `service_dns` (CoreDNS 172.28.0.54): после «Обновить» бинарник — статический musl,
    а DNS-прокси Keenetic отвечает REFUSED на пустые AAAA → без этого трекеры «Host not found»
 4. `make up-torrent`

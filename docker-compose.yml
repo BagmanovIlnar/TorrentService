@@ -16,7 +16,7 @@ services:
       - ADMINS=${ADMINS:-}
       - AD_URL=${AD_URL:-}
       - AD_DOMAIN=${AD_DOMAIN:-HOME.ARPA}
-      - SECRET=${SECRET:?Set SECRET in .env (openssl rand -hex 32)}
+      - SECRET=${SECRET:-}   # пусто = сервис сам генерирует HMAC-ключ и хранит в /state
       - SSO_ENABLED=${SSO_ENABLED:-false}
       - SSO_SPN=${SSO_SPN:-}
       - SEED_RATIO_LIMIT=${SEED_RATIO_LIMIT:-0}
