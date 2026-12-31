@@ -157,6 +157,7 @@ async fn main() -> anyhow::Result<()> {
         ad_url: cfg.ad_url.clone(),
         ad_domain: cfg.ad_domain.clone(),
         sso_spn: cfg.sso_spn.clone(),
+        sso_enabled: cfg.sso_enabled,
         admins: std::env::var("ADMINS")
             .unwrap_or_default()
             .split(',')
@@ -249,6 +250,8 @@ async fn main() -> anyhow::Result<()> {
         .merge(protected)
         // дальше — публичные
         .route("/health", get(|| async { "ok" }))
+        // страница: без куки доменной машине предлагается Negotiate (SSO), см. auth::index
+        .route("/", get(auth::index))
         // версия сборки — без входа: её опрашивает UI после «Обновить», когда сессии в памяти погасли
         .route("/api/version", get(update::version))
         .route("/login", post(auth::login))

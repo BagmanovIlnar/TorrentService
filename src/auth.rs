@@ -25,6 +25,8 @@ pub struct AuthState {
     pub ad_url: String,
     pub ad_domain: String,
     pub sso_spn: Option<String>,
+    /// SSO включено (SSO_ENABLED): только тогда предлагаем браузеру Negotiate
+    pub sso_enabled: bool,
     /// AD-режим: доменные логины с правами админа (env ADMINS)
     pub admins: Vec<String>,
     pub persist_dir: std::path::PathBuf,
@@ -107,21 +109,19 @@ pub async fn require_auth(
     req: axum::http::Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    // 1) SPNEGO: браузер с керберос-тикетом повторит запрос сам после 401 + WWW-Authenticate
-    if let Some(neg) = negotiate_token(req.headers()) {
-        if let Some(user) = crate::sso::accept(&neg, auth.sso_spn.as_deref()) {
-            let token = make_token(&auth.secret, &user);
-            let cookie = format!(
-                "{COOKIE_NAME}={token}; Max-Age={TTL_SECS}; Path=/; HttpOnly; SameSite=Lax"
-            );
-            let mut req = req;
-            req.extensions_mut().insert(CurrentUser(user));
-            let mut resp = next.run(req).await;
-            if let Ok(v) = HeaderValue::from_str(&cookie) {
-                resp.headers_mut().insert(header::SET_COOKIE, v);
-            }
-            return resp;
+    // 1) SPNEGO: браузер, уже прошедший Negotiate на странице, шлёт тикет и на API-запросы
+    if let Some(user) = negotiate_user(&auth, req.headers()) {
+        let token = make_token(&auth.secret, &user);
+        let cookie = format!(
+            "{COOKIE_NAME}={token}; Max-Age={TTL_SECS}; Path=/; HttpOnly; SameSite=Lax"
+        );
+        let mut req = req;
+        req.extensions_mut().insert(CurrentUser(user));
+        let mut resp = next.run(req).await;
+        if let Ok(v) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().insert(header::SET_COOKIE, v);
         }
+        return resp;
     }
     // 2) обычная кука
     let user = cookie_value(req.headers(), COOKIE_NAME).and_then(|v| verify_token(&auth.secret, &v));
@@ -131,16 +131,50 @@ pub async fn require_auth(
             req.extensions_mut().insert(CurrentUser(u));
             next.run(req).await
         }
-        None => {
-            // предлагаем браузеру Negotiate (домашние машины с тикетом зайдут без пароля)
-            let mut resp = StatusCode::UNAUTHORIZED.into_response();
-            resp.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                HeaderValue::from_static("Negotiate"),
-            );
-            resp
+        // Без Negotiate в ответе: браузер на доменной машине на такой 401 отвечает родным диалогом
+        // «введите логин и пароль», который пройти нельзя (NTLM MIT krb5 не берёт). Handshake — только
+        // на странице, см. index()
+        None => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+
+/// Authorization: Negotiate <token> -> имя пользователя (если тикет проверен по keytab).
+fn negotiate_user(auth: &AuthState, headers: &axum::http::HeaderMap) -> Option<String> {
+    negotiate_token(headers).and_then(|t| crate::sso::accept(&t, auth.sso_spn.as_deref()))
+}
+
+/// Host — IP-адрес (без порта): Kerberos по IP невозможен, SPN для IP не бывает.
+fn host_is_ip(h: &str) -> bool {
+    h.rsplit_once(':').map_or(h, |(h, _)| h).parse::<std::net::IpAddr>().is_ok()
+}
+
+/// GET / — страница. Доменной машине без куки предлагаем Negotiate: браузер молча подставит тикет,
+/// кука выставится, страница отдастся с 200. Если тикета нет (или WIA отменили), браузер покажет свой
+/// диалог, а после Cancel отрисуется тело этого же 401 — приложение со своей формой входа.
+/// По IP-адресу Kerberos невозможен — там диалог был бы всегда, поэтому не предлагаем.
+pub async fn index(State(app): State<crate::api::App>, headers: axum::http::HeaderMap) -> Response {
+    let auth = &app.auth;
+    let body = tokio::fs::read("static/index.html").await.unwrap_or_default();
+    let sso_user = negotiate_user(auth, &headers);
+    let logged_in = sso_user.is_some()
+        || cookie_value(&headers, COOKIE_NAME).and_then(|v| verify_token(&auth.secret, &v)).is_some();
+    let ip_host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| host_is_ip(h));
+    let challenge = !logged_in && auth.sso_enabled && cfg!(feature = "sso") && !ip_host;
+    let mut resp = (
+        if challenge { StatusCode::UNAUTHORIZED } else { StatusCode::OK },
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        body,
+    )
+        .into_response();
+    if let Some(u) = sso_user {
+        if let Ok(v) = HeaderValue::from_str(&auth_cookie(&make_token(&auth.secret, &u))) {
+            resp.headers_mut().insert(header::SET_COOKIE, v);
         }
     }
+    if challenge {
+        resp.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Negotiate"));
+    }
+    resp
 }
 
 fn negotiate_token(headers: &axum::http::HeaderMap) -> Option<String> {
@@ -257,6 +291,12 @@ pub fn secret_from(cfg: &Config, p: &Persisted) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ip_literal_host() {
+        assert!(host_is_ip("192.168.1.37:8280") && host_is_ip("10.0.0.1"));
+        assert!(!host_is_ip("torrent.home.arpa:8280") && !host_is_ip("[fd00::1]:8280"));
+    }
 
     #[test]
     fn token_roundtrip_and_expiry() {

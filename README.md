@@ -36,7 +36,7 @@ PDF открывает сам браузер (встроенный просмо�
 кнопки плитки ⬇ скачать / ▶ просмотр / ℹ информация (разрешение, длительность, откуда — торрент
 и его трекеры, «Показать в списке») / ✕ удалить; «⬆ вверх», 30 плиток на страницу; path-traversal закрыт),
 Пользователи (админ)
-- **Импорт из qBittorrent** (админ, ⇩ в шапке): адрес WebUI + логин/пароль → переносятся все торренты
+- **Импорт из qBittorrent** (⇩ в шапке, любому пользователю — торренты попадают тому, кто импортирует): адрес WebUI + логин/пароль → переносятся все торренты
   как .torrent (экспорт): категории, метки → теги, трекеры, пропущенные файлы, «на паузе».
   Файлы не копируются — данные должны быть доступны в каталоге загрузок (при необходимости путь
   заменяется по префиксу); данные многофайловых торрентов лежат в `<категория>/<имя>/` как в qBittorrent,
@@ -144,7 +144,7 @@ GET /transfer, POST /transfer/alt, POST /transfer/limits
 GET/POST /settings (POST — админ), GET /log?last_id=, GET /stats, POST /torrents/create
 GET/DELETE /files?path=, GET /file?path= (Range), GET /me, /users…, /health, /login, /logout
 GET  /torrents/{hash}/stream/{file} (Range) — файл из торрента для <video>/<audio>
-POST /import/qbittorrent {url, user, pass, map_from, map_to, …} (админ) → {added, paused, exists, skipped[]}
+POST /import/qbittorrent {url, user, pass, map_from, map_to, …} → {added, paused, exists, skipped[]}
 GET  /api/version (без входа), GET /api/update/check, POST /api/update/apply (админ)
 ```
 

@@ -36,7 +36,7 @@ tpl.innerHTML = `
 <button data-act="pause" title="Стоп (выбранные)">⏸</button>
 <button data-act="delete" class="danger" title="Удалить (выбранные)">✕</button>
 <span class="sep"></span>
-<button data-act="import" title="Импорт торрентов из qBittorrent" hidden>⇩ qBittorrent</button>
+<button data-act="import" title="Импорт торрентов из qBittorrent">⇩ qBittorrent</button>
 <button data-act="settings" title="Настройки">⚙</button>
 <nav class="tabs">
   <button data-view="torrents" class="active">Торренты</button>
@@ -53,11 +53,11 @@ class AppHeader extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' }).appendChild(tpl.content.cloneNode(true));
-    // «Пользователи» и ⚙ — только админам; проверяем при загрузке и после каждого логина
+    // «Пользователи» и ⚙ — только админам (импорт из qBittorrent — всем, торренты попадают импортирующему);
+    // проверяем при загрузке и после каждого логина
     const checkAdmin = () => api.me().then((me) => {
       this.me = me;
       this.shadowRoot.querySelector('[data-view=users]').hidden = me.role !== 'admin';
-      this.shadowRoot.querySelector('[data-act=import]').hidden = me.role !== 'admin';
       this.shadowRoot.querySelector('.user').innerHTML = `<b>${me.name}</b> · ${me.role === 'admin' ? 'админ' : 'пользователь'}`;
     }).catch(() => {});
     checkAdmin();

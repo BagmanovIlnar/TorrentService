@@ -1,7 +1,7 @@
 // Импорт торрентов из qBittorrent (WebUI API): что скачано/раздаётся, категории (= подпапки в загрузках),
 // теги, трекеры, приоритеты файлов и пауза. Файлы должны лежать там же, где их сложил qBittorrent
 // (или путь заменяется по префиксу), иначе librqbit перечитает их заново.
-use crate::api::{add_torrent, admin_only, App};
+use crate::api::{add_torrent, App};
 use crate::auth::CurrentUser;
 use crate::torrent::AddOpts;
 use crate::state;
@@ -85,11 +85,10 @@ enum Outcome {
 
 /// POST /import/qbittorrent — читает список у qBittorrent и добавляет каждый торрент как .torrent-файл
 /// (экспорт), чтобы не ждать метаданных и сохранить все трекеры.
-pub async fn import(admin: CurrentUser, State(app): State<App>, Json(req): Json<ImportReq>) -> Response {
-    if let Some(r) = admin_only(&app, &admin.0) {
-        return r;
-    }
-    match run(&app, &admin.0, &req).await {
+/// Доступен любому пользователю: импортированные торренты подписываются на того, кто импортирует
+/// (тот же принцип, что при обычном добавлении).
+pub async fn import(user: CurrentUser, State(app): State<App>, Json(req): Json<ImportReq>) -> Response {
+    match run(&app, &user.0, &req).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
     }
