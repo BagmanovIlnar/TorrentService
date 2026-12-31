@@ -232,6 +232,11 @@
   <script type="module" src="/js/update.js"></script>
   <script type="module" src="/js/status-bar.js"></script>
   <script type="module">
+    import { api } from '/js/api.js';
+    // при загрузке страницы живая кука уже в браузере: /me -> 200 => сразу в приложение (иначе после F5
+    // снова висела форма входа, хотя серверу мы авторизованы); без куки /me ответит 401 и req() покажет логин.
+    // Здесь, а не в api.js: этот модуль выполняется последним — все слушатели auth-ok уже стоят
+    api.me().then(() => document.dispatchEvent(new CustomEvent('auth-ok'))).catch(() => {});
     const loginView = document.getElementById('login-view');
     const appView = document.getElementById('app-view');
     const views = ['torrents', 'files', 'users', 'log', 'stats', 'create'];
