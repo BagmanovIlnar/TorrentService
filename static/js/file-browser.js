@@ -212,7 +212,8 @@ tpl.innerHTML = `
   ${css}
   :host { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 12px; }
   [hidden] { display: none !important; }
-  .crumbs { margin-bottom: 10px; color: var(--muted); flex-shrink: 0; }
+  .top { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-shrink: 0; }
+  .crumbs { color: var(--muted); }
   .crumbs a { color: var(--accent); cursor: pointer; text-decoration: none; }
   .crumbs .sep { margin: 0 6px; }
   ul.tiles {
@@ -233,6 +234,9 @@ tpl.innerHTML = `
   .fdbadge { position: absolute; top: 15px; left: 11px; font-size: 13px; line-height: 1; padding: 3px 5px; border-radius: 6px; background: rgba(0,0,0,.6); pointer-events: none; }
   .nm { font-size: 12px; color: #ddd; line-height: 1.3; word-break: break-all; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .sz { color: #777; font-size: 11px; min-height: 15px; }
+  /* админ: чье это — владелец на плитке и фильтр «по пользователю» справа от крошек */
+  .own { font-size: 11px; color: var(--accent); line-height: 1.2; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ownf { margin-left: auto; }
   .acts { display: flex; gap: 4px; opacity: 0; transition: opacity .15s; }
   .tile:hover .acts, .tile.sel .acts { opacity: 1; }
   .acts button, .acts a { height: 26px; padding: 0 8px; font-size: 12px; text-decoration: none; }
@@ -247,7 +251,7 @@ tpl.innerHTML = `
     .acts { opacity: 1; }
   }
 </style>
-<div class="crumbs"></div>
+<div class="top"><div class="crumbs"></div><select class="ownf" hidden title="показать только файлы пользователя"></select></div>
 <ul class="tiles"></ul>
 <div class="pager" hidden><button class="pgp">← Назад</button><span class="pgt"></span><button class="pgn">Далее →</button></div>
 <div class="empty" hidden>Каталог пуст</div>`;
@@ -261,6 +265,7 @@ class FileBrowser extends HTMLElement {
     this.entries = [];
     this.$('.pgp').onclick = () => this.go(-1);
     this.$('.pgn').onclick = () => this.go(1);
+    this.$('.ownf').onchange = (e) => { this.user = e.target.value; this.page = 0; this.render(); };
   }
   $(s) { return this.shadowRoot.querySelector(s); }
   parent() { return this.path.split('/').slice(0, -1).join('/'); }
@@ -283,13 +288,24 @@ class FileBrowser extends HTMLElement {
     if (path !== this.path) return; // ушли в другую папку, пока грузилось
     this.entries = entries;
     this.err = err;
+    // админ видит файлы всех: на плитках — владелец (e.owners с сервера), фильтр — список владельцев из торрентов
+    const me = await api.me().catch(() => ({}));
+    this.admin = me.role === 'admin';
+    this.meName = me.name;
+    const ownf = this.$('.ownf');
+    ownf.hidden = !this.admin;
+    if (this.admin) {
+      const users = [...new Set((await api.torrents().catch(() => [])).map((t) => t.subscribers[0]))].sort((a, b) => a.localeCompare(b));
+      ownf.innerHTML = '<option value="">Все пользователи</option>' + users.map((u) => `<option${u === this.user ? ' selected' : ''}>${esc(u)}</option>`).join('');
+    }
     this.render();
   }
 
   go(d) { this.page += d; this.render(); }
 
   render() {
-    const pages = Math.max(1, Math.ceil(this.entries.length / PAGE));
+    const list = this.user ? this.entries.filter((e) => e.owners?.includes(this.user)) : this.entries;
+    const pages = Math.max(1, Math.ceil(list.length / PAGE));
     this.page = Math.min(this.page, pages - 1);
     const ul = this.$('.tiles');
     ul.textContent = '';
@@ -302,12 +318,12 @@ class FileBrowser extends HTMLElement {
       up.onclick = () => this.select(up);
       ul.appendChild(up);
     }
-    for (const e of this.entries.slice(this.page * PAGE, (this.page + 1) * PAGE)) ul.appendChild(this.tile(e));
+    for (const e of list.slice(this.page * PAGE, (this.page + 1) * PAGE)) ul.appendChild(this.tile(e));
     // ошибка чтения (403 — нет прав на подпапку и т.п.) не должна выглядеть как «Каталог пуст»
-    this.$('.empty').textContent = this.err ? `Не удалось прочитать каталог: ${this.err}` : 'Каталог пуст';
-    this.$('.empty').hidden = this.entries.length > 0;
+    this.$('.empty').textContent = this.err ? `Не удалось прочитать каталог: ${this.err}` : this.user ? `Здесь ничего пользователя ${this.user}` : 'Каталог пуст';
+    this.$('.empty').hidden = list.length > 0;
     this.$('.pager').hidden = pages <= 1;
-    this.$('.pgt').textContent = `Стр. ${this.page + 1} из ${pages} · всего ${this.entries.length}`;
+    this.$('.pgt').textContent = `Стр. ${this.page + 1} из ${pages} · всего ${list.length}`;
     this.$('.pgp').disabled = this.page === 0;
     this.$('.pgn').disabled = this.page === pages - 1;
     this.loadFrames(ul);
@@ -321,12 +337,16 @@ class FileBrowser extends HTMLElement {
     const pic = dir ? e.preview : video ? e.path : null;
     const icon = dir ? '📁' : video ? '🎬' : AUDIO.test(e.name) ? '🎵' : IMG.test(e.name) ? '🖼' : TEXT.test(e.name) ? '📝' : (BOOK.pdf.test(e.name) || BOOK.fb2.test(e.name) || BOOK.djvu.test(e.name)) ? bookIcon(e.name) : '📄';
     const url = esc(fileUrl(e.path));
+    // админ чужое не удаляет (как и в списке торрентов); файлы без владельца — можно
+    const own = e.owners || [];
+    const foreign = this.admin && own.length > 0 && !own.includes(this.meName);
     li.innerHTML = `${pic ? `<div class="th" data-src="${esc(fileUrl(pic))}" data-seed="${seedOf(e.path)}"></div>` : `<div class="th ic">${icon}</div>`}
       ${dir && e.preview ? '<span class="fdbadge">📁</span>' : ''}
       <span class="nm">${esc(e.name)}</span><span class="sz">${dir ? '' : fmtSize(e.size)}</span>
+      ${own.length ? `<span class="own" title="${esc(own.join(', '))}">👤 ${esc(own.slice(0, 2).join(', '))}${own.length > 2 ? ` +${own.length - 2}` : ''}</span>` : ''}
       <span class="acts">
         ${dir ? '' : `<a class="btn dl" href="${url}" download="${esc(e.name)}" title="скачать">⬇</a>${k ? '<button class="pv" title="просмотр">▶</button>' : ''}`}
-        <button class="nfo" title="информация">ℹ</button><button class="rm" title="удалить">✕</button>
+        <button class="nfo" title="информация">ℹ</button>${foreign ? '' : '<button class="rm" title="удалить">✕</button>'}
       </span>`;
     const open = () => (dir ? this.load(e.path) : k ? viewer(fileUrl(e.path), e.name, k) : li.querySelector('.dl')?.click());
     // клик — выделить (одну), двойной — открыть; клики по кнопкам плитки не считаются
@@ -335,7 +355,8 @@ class FileBrowser extends HTMLElement {
     for (const sel of ['.dl', '.pv']) li.querySelector(sel)?.addEventListener('click', (ev) => ev.stopPropagation());
     li.querySelector('.pv')?.addEventListener('click', () => viewer(fileUrl(e.path), e.name, k));
     li.querySelector('.nfo').onclick = (ev) => { ev.stopPropagation(); this.info(e); };
-    li.querySelector('.rm').onclick = async (ev) => {
+    const rm = li.querySelector('.rm');
+    if (rm) rm.onclick = async (ev) => {
       ev.stopPropagation();
       if (!confirm(`Удалить «${e.name}»${dir ? ' со всем содержимым' : ''}?`)) return;
       try { await api.deleteFile(e.path); this.load(); } catch (ex) { alert(ex.message); }

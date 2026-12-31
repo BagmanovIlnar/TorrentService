@@ -89,6 +89,15 @@ pub fn save_path(downloads_dir: &Path, category: Option<&str>) -> String {
     s
 }
 
+/// Путь данных торрента: однофайловый — <категория>/<файл>, многофайловый — <категория>/<имя>;
+/// magnet без метаданных — по имени. Нужен и «Файлам» (чье это в каталоге).
+pub fn content_path(app: &App, rec: &TorrentRec, t: &ManagedTorrent, name: &str) -> String {
+    let root = t
+        .with_metadata(|m| if m.file_infos.len() == 1 { m.file_infos[0].relative_filename.display().to_string() } else { name.to_string() })
+        .unwrap_or_else(|_| name.to_string());
+    format!("{}{root}", save_path(&app.downloads_dir, rec.category.as_deref()))
+}
+
 /// Добавить magnet или .torrent-байты. Дедуп внутри librqbit: AlreadyManaged
 /// означает, что закачка уже есть — юзер просто подписывается на неё
 /// (подписка — в state::subscribe, её делает вызывающий без await под локом).
@@ -303,17 +312,11 @@ pub fn build_info(
     let eta_sec = if !finished && down > 0 { total.saturating_sub(stats.progress_bytes) / down } else { 0 };
     let mut trackers: Vec<String> = t.shared().trackers.iter().map(|u| u.to_string()).collect();
     trackers.sort();
-    let meta = t.with_metadata(|m| {
-        let root = if m.file_infos.len() == 1 {
-            m.file_infos[0].relative_filename.display().to_string()
-        } else {
-            name.clone()
-        };
-        (m.info.info().piece_length, m.file_infos.len(), m.info.info().private, root)
-    });
-    let (piece_size, num_files, private, root) = meta.unwrap_or((0, 0, false, name.clone()));
+    let meta = t.with_metadata(|m| (m.info.info().piece_length, m.file_infos.len(), m.info.info().private));
+    let (piece_size, num_files, private) = meta.unwrap_or((0, 0, false));
     // (with_metadata возвращает Result: метаданные ещё не получены для magnet-торрента)
     let sp = save_path(&app.downloads_dir, rec.category.as_deref());
+    let cp = content_path(app, rec, t, &name);
     TorrentInfo {
         hash: hash.to_string(),
         id: rec.id,
@@ -348,7 +351,7 @@ pub fn build_info(
         tracker: trackers.first().cloned().unwrap_or_default(),
         trackers,
         save_path: sp.clone(),
-        content_path: format!("{sp}{root}"),
+        content_path: cp,
         piece_size,
         num_files,
         private,

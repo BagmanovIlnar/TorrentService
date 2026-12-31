@@ -38,6 +38,20 @@ pub struct EntryInfo {
     pub modified: u64,
     /// для каталога: относительный путь первого видеофайла внутри (кадр для плитки)
     pub preview: Option<String>,
+    /// чье это: владельцы (первые подписчики) торрентов с таким путём данных, внутри него или под ним.
+    /// Только админу, остальные видят пустым (чужие торренты им не видны).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<String>,
+}
+
+/// Владельцы торрентов, чей путь данных (относительно downloads/) — сам `rel` (торрент), лежит в нём
+/// (файл/подпапка торрента) или под ним (папка категории). Отсортированы, без повторов.
+fn owners(cps: &[(String, String)], rel: &str) -> Vec<String> {
+    let inside = |p: &str, d: &str| p.strip_prefix(d).is_some_and(|r| r.starts_with('/'));
+    let mut v: Vec<String> = cps.iter().filter(|(c, _)| rel == c || inside(rel, c) || inside(c, rel)).map(|(_, o)| o.clone()).collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// Скачать/удалить/посмотреть можно только существующий путь внутри DOWNLOADS_DIR
@@ -89,7 +103,7 @@ const PLAYABLE: &[&str] = &["mp4", "m4v", "webm", "mov", "mkv"];
 
 /// GET /files — содержимое каталога в downloads/
 #[utoipa::path(get, path = "/files", params(FilesQuery), responses((status = 200, body = [EntryInfo]), (status = 403)))]
-pub async fn get_files(_user: CurrentUser, State(app): State<App>, Query(q): Query<FilesQuery>) -> Response {
+pub async fn get_files(user: CurrentUser, State(app): State<App>, Query(q): Query<FilesQuery>) -> Response {
     let dir = match resolve(&app, q.path.as_deref().unwrap_or("")) {
         Ok(p) => p,
         Err(r) => return r,
@@ -101,6 +115,20 @@ pub async fn get_files(_user: CurrentUser, State(app): State<App>, Query(q): Que
     let Ok(rd) = fs::read_dir(&dir) else {
         return (StatusCode::BAD_REQUEST, "not a directory").into_response();
     };
+    // админу — чье это: <путь данных торрента относительно downloads/, владелец>; замок state не держим во время обхода
+    let cps: Vec<(String, String)> = {
+        let p = app.persist.lock().unwrap();
+        if !crate::state::is_admin(&p, &user.0) {
+            vec![]
+        } else {
+            let dl = app.downloads_dir.display().to_string();
+            p.torrents.values().filter_map(|r| {
+                let t = app.session.get(r.id.into())?;
+                let cp = crate::torrent::content_path(&app, r, &t, &t.name().unwrap_or_default());
+                Some((cp.strip_prefix(dl.as_str())?.to_string(), r.subscribers.first()?.clone()))
+            }).collect()
+        }
+    };
     let mut entries = Vec::new();
     for entry in rd.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
@@ -108,11 +136,12 @@ pub async fn get_files(_user: CurrentUser, State(app): State<App>, Query(q): Que
         let is_dir = meta.is_dir();
         entries.push(EntryInfo {
             name: entry.file_name().to_string_lossy().to_string(),
-            path: rel,
+            path: rel.clone(),
             is_dir,
             size: meta.len(),
             modified: meta.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0),
             preview: if is_dir { find_preview(&root, &entry.path()) } else { None },
+            owners: owners(&cps, &rel),
         });
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
@@ -160,6 +189,16 @@ pub async fn delete_file(_user: CurrentUser, State(app): State<App>, Query(q): Q
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn owners_by_torrent_data_path() {
+        let cps = [("movies/Foo".into(), "bob".to_string()), ("movies/Bar".into(), "alice".to_string()), ("music/song.mp3".into(), "alice".to_string())];
+        let o = |rel| owners(&cps, rel);
+        assert_eq!(o("movies/Foo"), ["bob"]); // сам торрент
+        assert_eq!(o("movies/Foo/Subs"), ["bob"]); // внутри него
+        assert_eq!(o("movies"), ["alice", "bob"]); // папка категории — все, у кого там лежит
+        assert!(o("other").is_empty());
+    }
 
     #[test]
     fn path_traversal_blocked() {
