@@ -16,6 +16,8 @@ pub struct Config {
     pub auth_mode: AuthMode,
     pub ad_url: String,
     pub ad_domain: String,
+    /// AD-группа, члены которой — админы (как ADMIN_GROUP в hls_dl); пустая — только список ADMINS
+    pub admin_group: String,
     pub local_users: Vec<(String, String)>,
     /// Секрет для HMAC-кук. None = сгенерировать при первом старте и сохранить.
     pub secret: Option<Vec<u8>>,
@@ -59,6 +61,7 @@ impl Config {
             auth_mode,
             ad_url,
             ad_domain: env_or("AD_DOMAIN", "HOME.ARPA"),
+            admin_group: env_or("ADMIN_GROUP", "Domain Admins"),
             local_users: parse_local_users(&env_or("LOCAL_USERS", "")),
             secret,
             sso_enabled: env_or("SSO_ENABLED", "false") == "true",

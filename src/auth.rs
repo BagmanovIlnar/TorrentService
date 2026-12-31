@@ -29,6 +29,8 @@ pub struct AuthState {
     pub sso_enabled: bool,
     /// AD-режим: доменные логины с правами админа (env ADMINS)
     pub admins: Vec<String>,
+    /// AD-группа, члены которой — админы (ADMIN_GROUP, по умолчанию «Domain Admins»)
+    pub admin_group: String,
     pub persist_dir: std::path::PathBuf,
 }
 
@@ -203,20 +205,27 @@ pub async fn login_check(
     if !valid_username(user) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let verified = match auth.mode {
-        AuthMode::Ad => ldap_bind(&auth.ad_url, &auth.ad_domain, user, pass).await,
+    let (verified, group_admin) = match auth.mode {
+        AuthMode::Ad => ldap_bind(&auth.ad_url, &auth.ad_domain, user, pass, &auth.admin_group)
+            .await
+            .map(|g| (true, g))
+            .unwrap_or((false, false)),
         AuthMode::Local => {
             let rec = persist.lock().unwrap().users.get(user).cloned();
-            rec.and_then(|u| u.hash).map(|h| local_verify(&h, pass)).unwrap_or(false)
+            (rec.and_then(|u| u.hash).map(|h| local_verify(&h, pass)).unwrap_or(false), false)
         }
     };
     if !verified {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    // фиксируем роль (для AD-юзеров создаём запись с ролью из ADMINS)
+    // фиксируем роль: для AD-юзеров админ — член ADMIN_GROUP («Domain Admins», как в hls_dl) или запись в ADMINS
     {
+        let mut admins = auth.admins.clone();
+        if group_admin && !admins.iter().any(|a| a == user) {
+            admins.push(user.to_string());
+        }
         let mut p = persist.lock().unwrap();
-        crate::state::role_on_login(&mut p, user, &auth.admins);
+        crate::state::role_on_login(&mut p, user, &admins);
         crate::state::save(&auth.persist_dir, &p).ok();
     }
     Ok(make_token(&auth.secret, user))
@@ -263,12 +272,25 @@ fn local_verify(phc_hash: &str, pass: &str) -> bool {
 }
 
 /// LDAP bind-as-user против Samba AD: bind удался = пользователь настоящий.
-async fn ldap_bind(url: &str, domain: &str, user: &str, pass: &str) -> bool {
+/// «home.arpa» -> «DC=home,DC=arpa»
+fn domain_base(domain: &str) -> String {
+    domain.split('.').filter(|l| !l.is_empty()).map(|l| format!("DC={l}")).collect::<Vec<_>>().join(",")
+}
+
+/// член ли записи (её memberOf) группы: сравниваем первый RDN («CN=Domain Admins,CN=Users,…»), без учёта регистра
+fn in_group(member_of: &[String], group: &str) -> bool {
+    let cn = format!("cn={}", group.trim().to_ascii_lowercase());
+    member_of.iter().any(|g| g.split(',').next().unwrap_or("").trim().to_ascii_lowercase() == cn)
+}
+
+/// Bind от лица пользователя. -> None (не пустило) | Some(член ли ADMIN_GROUP).
+async fn ldap_bind(url: &str, domain: &str, user: &str, pass: &str, admin_group: &str) -> Option<bool> {
+    use ldap3::{Scope, SearchEntry};
     let (conn, mut ldap) = match ldap3::LdapConnAsync::new(url).await {
         Ok(x) => x,
         Err(e) => {
             tracing::warn!("ldap connect {url}: {e}");
-            return false;
+            return None;
         }
     };
     ldap3::drive!(conn);
@@ -277,8 +299,21 @@ async fn ldap_bind(url: &str, domain: &str, user: &str, pass: &str) -> bool {
         .await
         .map(|r| r.success().is_ok())
         .unwrap_or(false);
+    if !bind {
+        let _ = ldap.unbind().await;
+        return None;
+    }
+    // группы — из своей записи по sAMAccountName (имя уже проверено valid_username, инъекции в фильтре нет);
+    // записи может не быть или memberOf пуст — это «не админ», а не сбой
+    let member_of = ldap
+        .search(&domain_base(domain), Scope::Subtree, &format!("(sAMAccountName={user})"), vec!["memberOf"])
+        .await
+        .ok()
+        .and_then(|rs| rs.success().ok())
+        .map(|(es, _)| es.into_iter().next().map(|e| SearchEntry::construct(e).attrs.remove("memberOf").unwrap_or_default()).unwrap_or_default())
+        .unwrap_or_default();
     let _ = ldap.unbind().await;
-    bind
+    Some(in_group(&member_of, admin_group))
 }
 
 pub fn secret_from(cfg: &Config, p: &Persisted) -> Vec<u8> {
@@ -291,6 +326,17 @@ pub fn secret_from(cfg: &Config, p: &Persisted) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_group_membership() {
+        let m = vec![
+            "CN=Domain Users,CN=Users,DC=home,DC=arpa".to_string(),
+            "cn=domain admins,CN=Users,DC=home,DC=arpa".to_string(),
+        ];
+        assert!(in_group(&m, "Domain Admins") && in_group(&m, " Domain Admins "));
+        assert!(!in_group(&m[..1], "Domain Admins") && !in_group(&[], "Domain Admins") && !in_group(&m, ""));
+        assert_eq!(domain_base("home.arpa"), "DC=home,DC=arpa");
+    }
 
     #[test]
     fn ip_literal_host() {

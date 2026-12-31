@@ -26,7 +26,7 @@
       - AUTH_MODE=ad
       - AD_URL=ldap://service_samba_addc:389
       - AD_DOMAIN=${AD_REALM:-HOME.ARPA}
-      - ADMINS=${ADMINS:-}
+      - ADMINS=${ADMINS:-}   # доп. админы; основной источник — членство в AD-группе «Domain Admins» (ADMIN_GROUP), как в hls_dl
       - SECRET=${SECRET:-}   # пусто = сервис сам генерирует HMAC-ключ и хранит в /state
       # --- Kerberos SSO ---
       # Доменные машины с тикетом входят без пароля (SPNEGO).

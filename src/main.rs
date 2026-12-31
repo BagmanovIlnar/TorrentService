@@ -158,6 +158,7 @@ async fn main() -> anyhow::Result<()> {
         ad_domain: cfg.ad_domain.clone(),
         sso_spn: cfg.sso_spn.clone(),
         sso_enabled: cfg.sso_enabled,
+        admin_group: cfg.admin_group.clone(),
         admins: std::env::var("ADMINS")
             .unwrap_or_default()
             .split(',')

@@ -123,6 +123,7 @@ Env — только то, что нужно до старта, и дефолт�
 | AUTH_MODE | local | local \| ad |
 | LOCAL_USERS | — | user:pass,... для local (первый = админ; сидируется при пустой БД) |
 | ADMINS | — | доменные логины-админы для AUTH_MODE=ad |
+| ADMIN_GROUP | Domain Admins | AD-группа, члены которой — админы (как ADMIN_GROUP в hls_dl); пустая — только ADMINS |
 | AD_URL | — | ldap://service_samba_addc:389 для ad |
 | AD_DOMAIN | HOME.ARPA | realm для bind user@DOMAIN |
 | SECRET | генерится | HMAC-ключ сессий (hex) |
