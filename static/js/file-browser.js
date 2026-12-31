@@ -278,10 +278,11 @@ class FileBrowser extends HTMLElement {
       crumbs.insertAdjacentHTML('beforeend', `<span class="sep">/</span><a data-p="${esc(acc)}">${esc(part)}</a>`);
     }
     crumbs.querySelectorAll('a').forEach((a) => { a.onclick = () => this.load(a.dataset.p); });
-    let entries;
-    try { entries = await api.files(path); } catch { entries = []; }
+    let entries, err;
+    try { entries = await api.files(path); } catch (e) { entries = []; err = e.message || String(e); }
     if (path !== this.path) return; // ушли в другую папку, пока грузилось
     this.entries = entries;
+    this.err = err;
     this.render();
   }
 
@@ -302,6 +303,8 @@ class FileBrowser extends HTMLElement {
       ul.appendChild(up);
     }
     for (const e of this.entries.slice(this.page * PAGE, (this.page + 1) * PAGE)) ul.appendChild(this.tile(e));
+    // ошибка чтения (403 — нет прав на подпапку и т.п.) не должна выглядеть как «Каталог пуст»
+    this.$('.empty').textContent = this.err ? `Не удалось прочитать каталог: ${this.err}` : 'Каталог пуст';
     this.$('.empty').hidden = this.entries.length > 0;
     this.$('.pager').hidden = pages <= 1;
     this.$('.pgt').textContent = `Стр. ${this.page + 1} из ${pages} · всего ${this.entries.length}`;
