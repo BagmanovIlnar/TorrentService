@@ -26,6 +26,9 @@ pub struct ImportReq {
     pub map_from: String,
     #[serde(default)]
     pub map_to: String,
+    /// только эти торренты: хэш (полный или начало) либо часть имени, через запятую; пусто — все
+    #[serde(default)]
+    pub only: String,
     /// пропускать торренты, чьих файлов нет на диске
     #[serde(default = "yes")]
     pub skip_missing: bool,
@@ -48,7 +51,7 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct QTorrent {
     hash: String,
     #[serde(default)]
@@ -148,6 +151,16 @@ pub async fn status() -> Json<Option<Progress>> {
     Json(PROGRESS.lock().unwrap().clone())
 }
 
+/// подходит ли торрент под фильтр «только эти»: пусто — все; иначе хэш (начало) или часть имени, без учёта регистра
+fn wanted(t: &QTorrent, only: &[String]) -> bool {
+    only.is_empty()
+        || only.iter().any(|q| {
+            t.hash.to_lowercase().starts_with(q)
+                || t.infohash_v1.as_ref().is_some_and(|h| h.to_lowercase().starts_with(q))
+                || t.name.to_lowercase().contains(q)
+        })
+}
+
 async fn run(app: &App, user: &str, req: &ImportReq) -> Result<Value, String> {
     let base = req.url.trim().trim_end_matches('/').to_string();
     let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).build().map_err(|e| e.to_string())?;
@@ -179,6 +192,11 @@ async fn run(app: &App, user: &str, req: &ImportReq) -> Result<Value, String> {
     }
     let torrents: Vec<QTorrent> = serde_json::from_slice(&get(&client, &base, &auth, "/api/v2/torrents/info").await?)
         .map_err(|e| format!("список торрентов: {e}"))?;
+    let only: Vec<String> = req.only.split([',', '\n']).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+    let torrents: Vec<QTorrent> = torrents.into_iter().filter(|t| wanted(t, &only)).collect();
+    if torrents.is_empty() && !only.is_empty() {
+        return Err(format!("в qBittorrent нет торрентов по запросу «{}»", req.only.trim()));
+    }
     progress(|p| p.total = torrents.len());
     // папка qBittorrent (смонтирована read-only), откуда копируются данные, которых нет в загрузках; пусто — не копировать
     let copy_from = std::env::var("QBT_COPY_FROM").unwrap_or_default().trim().trim_end_matches('/').to_string();
@@ -357,6 +375,16 @@ fn copy_data(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_filter_by_hash_or_name() {
+        let t = |hash: &str, name: &str| QTorrent { hash: hash.into(), name: name.into(), ..Default::default() };
+        let f = |s: &str| s.split(',').map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty()).collect::<Vec<_>>();
+        assert!(wanted(&t("ab12", "Фильм 2024"), &[]));
+        assert!(wanted(&t("ab12", "Фильм 2024"), &f("AB12")));
+        assert!(wanted(&t("ab12", "Фильм 2024"), &f("другой, фильм")));
+        assert!(!wanted(&t("ab12", "Фильм 2024"), &f("сериал")));
+    }
+
     use super::*;
 
     #[test]

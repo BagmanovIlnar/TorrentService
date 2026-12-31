@@ -15,6 +15,7 @@ export async function qbtImportDialog() {
     { name: 'url', label: 'WebUI', placeholder: 'http://192.168.1.37:8080', hint: 'адрес веб-интерфейса qBittorrent' },
     { name: 'user', label: 'Логин' },
     { name: 'pass', label: 'Пароль', type: 'password' },
+    { name: 'only', label: 'Только эти торренты', placeholder: 'Фильм 2024  или  ab12cd…', hint: 'часть имени или хэш, через запятую; пусто — все торренты qBittorrent' },
     { type: 'heading', label: 'Пути' },
     { name: 'map_from', label: 'Путь в qBittorrent', placeholder: '/data/torrents', hint: 'начало пути к данным у qBittorrent' },
     { name: 'map_to', label: 'Здесь', placeholder: '/downloads/<логин>/downloads', hint: 'чем заменить; пусто — пути совпадают. Категория = подпапка внутри вашего downloads' },
