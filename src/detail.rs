@@ -164,7 +164,7 @@ pub async fn post_trackers(
         }
     }
     trackers.sort();
-    match crate::torrent::restart(&app, &hash, &rec, trackers, rec.dl_limit, rec.up_limit).await {
+    match crate::torrent::restart(&app, &hash, &rec, trackers, rec.dl_limit, rec.up_limit, None).await {
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
     }
@@ -185,7 +185,7 @@ pub async fn delete_trackers(
         .map(|u| u.to_string())
         .filter(|u| !req.urls.contains(u))
         .collect();
-    match crate::torrent::restart(&app, &hash, &rec, trackers, rec.dl_limit, rec.up_limit).await {
+    match crate::torrent::restart(&app, &hash, &rec, trackers, rec.dl_limit, rec.up_limit, None).await {
         Ok(_) => StatusCode::OK.into_response(),
         Err(e) => (StatusCode::CONFLICT, e.to_string()).into_response(),
     }

@@ -78,7 +78,9 @@ class TorrentCreate extends HTMLElement {
       const blob = await r.blob();
       download(blob, `${name}.torrent`);
       if ($('#add').checked) {
-        const cat = $('#cat').value.trim() || path;
+        // данные остаются на месте: категория = папка внутри своего downloads/ (<путь без последнего сегмента>)
+        if (!path.startsWith('downloads/')) { $('.err').textContent = 'путь должен начинаться с downloads/ — внутри вашего каталога'; return; }
+        const cat = $('#cat').value.trim() || path.slice('downloads/'.length).split('/').slice(0, -1).join('/');
         await api.addTorrentFile(new File([blob], `${name}.torrent`), cat);
         document.dispatchEvent(new CustomEvent('torrents-changed'));
       }

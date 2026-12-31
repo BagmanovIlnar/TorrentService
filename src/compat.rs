@@ -1171,7 +1171,7 @@ mod tests {
         r.added_at = 0;
         TorrentInfo {
             hash: "h".into(), id: 1, name: "n".into(), category: None, tags: vec![], subscribers: vec!["u".into()], mine: true,
-            progress, size: 100, downloaded: (progress * 100.0) as u64, uploaded: 0, ratio: 0.0,
+            shared: false, folder: String::new(), progress, size: 100, downloaded: (progress * 100.0) as u64, uploaded: 0, ratio: 0.0,
             down_speed: dl, up_speed: up, eta_sec: 0, peers: 0, seeders: 0, status: status.into(), error: None,
             added_at: 0, completed_at: None, user_paused: false, queued: false, seeding_paused: None,
             down_limit: 0, up_limit: 0, limits: Default::default(), priority: 0, trackers: vec![], tracker: String::new(),

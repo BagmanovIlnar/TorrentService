@@ -58,15 +58,6 @@ class TorrentAdd extends HTMLElement {
 
   error(msg) { this.shadowRoot.querySelector('.err').textContent = msg; }
 
-  // дедуп: торрент уже был у другого пользователя — сервер лишь подписал нас на общий экземпляр файлов
-  static async sharedNote(info) {
-    if (!(info?.subscribers?.length > 1)) return;
-    const me = await api.me().catch(() => ({}));
-    const others = info.subscribers.filter((s) => s !== me.name);
-    // что там у владельца: скачан или ещё качается (мы присоединяемся к той же закачке)
-    if (others.length) toast(`«${info.name}» уже есть у ${others.join(', ')} — ${info.progress >= 1 ? 'скачан' : `качается, ${Math.round(info.progress * 100)}%`}${info.category ? `, категория ${info.category}` : ''}. Расшарен вам, файлы не дублируются`, false, 7000);
-  }
-
   done() {
     this.shadowRoot.getElementById('magnet').value = '';
     document.dispatchEvent(new CustomEvent('torrents-changed'));
@@ -77,7 +68,7 @@ class TorrentAdd extends HTMLElement {
     if (!magnet) return;
     this.error('');
     try {
-      await this.constructor.sharedNote(await api.addTorrent(magnet, this.category, this.tags, this.paused));
+      await api.addTorrent(magnet, this.category, this.tags, this.paused); // тот же торрент уже есть — сервер ответит, у кого
       this.done();
     } catch (ex) { this.error(ex.message); }
   }
@@ -87,7 +78,7 @@ class TorrentAdd extends HTMLElement {
     this.error('');
     for (const file of files) {
       try {
-        await this.constructor.sharedNote(await api.addTorrentFile(file, this.category, this.tags, this.paused));
+        await api.addTorrentFile(file, this.category, this.tags, this.paused);
       } catch (ex) { this.error(`${file.name}: ${ex.message}`); }
     }
     this.shadowRoot.getElementById('file').value = '';

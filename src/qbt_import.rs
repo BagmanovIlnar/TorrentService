@@ -223,24 +223,9 @@ async fn one(app: &App, user: &str, req: &ImportReq, client: &reqwest::Client, b
         .or_else(|| is_v1(&t.hash).then(|| t.hash.clone()))
         .ok_or_else(|| "только BitTorrent v2 — librqbit не умеет".to_string())?;
     // уже в сервисе: только подписка (и пауза, если так было у qBittorrent)
-    {
-        let mut p = app.persist.lock().unwrap();
-        let existing = p.torrents.get(&hash).map(|r| (r.id, r.category.clone(), r.subscribers.iter().any(|s| s == user)));
-        if let Some((id, category, subscribed)) = existing {
-            let mut changed = false;
-            if !subscribed {
-                state::subscribe(&mut p, &hash, state::TorrentRec::new(id, category, user), user);
-                changed = true;
-            }
-            if req.paused_as_paused && is_stopped(&t.state) {
-                state::user_pause(&mut p, &hash, user);
-                changed = true;
-            }
-            if changed {
-                app.save(&p);
-            }
-            return Ok(Outcome::Exists);
-        }
+    // уже в сервисе: вторую копию не заводим (один infohash = один экземпляр в librqbit)
+    if let Some(owner) = app.persist.lock().unwrap().torrents.get(&hash).map(state::owner) {
+        return Ok(if owner == user { Outcome::Exists } else { Outcome::Skipped(format!("уже добавил {owner}")) });
     }
     // где лежат данные: content_path (файл или корневая папка), с заменой префикса пути
     let src = if t.content_path.is_empty() { format!("{}/{}", t.save_path.trim_end_matches('/'), t.name) } else { t.content_path.clone() };
@@ -262,7 +247,7 @@ async fn one(app: &App, user: &str, req: &ImportReq, client: &reqwest::Client, b
     let by_folder = || rel.parent().map(|p| p.display().to_string()).filter(|s| !s.is_empty());
     // категория здесь = подпапка загрузок: метку qBittorrent превращаем в папку, готовые файлы переносим
     let category = if req.move_to_category && !qbt_cat.is_empty() { Some(qbt_cat.to_string()) } else { by_folder() };
-    let target = crate::torrent::torrent_dir(&app.downloads_dir, category.as_deref(), &t.name, false).join(&leaf);
+    let target = crate::torrent::torrent_dir(&crate::torrent::user_root(&app.downloads_dir, user), category.as_deref(), &t.name, false).join(&leaf);
     // данных нет в загрузках — копируем из папки qBittorrent тем же относительным путём; есть — остаются на месте
     let mut copied = false;
     if !copy_from.is_empty() && !Path::new(&local).exists() && !target.exists() {

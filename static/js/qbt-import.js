@@ -7,13 +7,13 @@ import { esc } from './util.js';
 // qBittorrent тем же путём (если она подключена: env QBT_COPY_FROM).
 export async function qbtImportDialog() {
   const v = await formDialog('Импорт из qBittorrent', [
-    { type: 'heading', label: 'Торренты переносятся как .torrent (экспорт из qBittorrent). Данные: есть в загрузках — остаются на месте, нет — копируются из папки qBittorrent тем же путём (если она подключена: QBT_COPY_FROM)' },
+    { type: 'heading', label: 'Торренты переносятся как .torrent (экспорт из qBittorrent). Данные попадают в ваш каталог <downloads>/<логин>/downloads/<категория>/<имя>/: уже в загрузках — переносятся туда, нет — копируются из папки qBittorrent тем же путём (если она подключена: QBT_COPY_FROM)' },
     { name: 'url', label: 'WebUI', placeholder: 'http://192.168.1.37:8080', hint: 'адрес веб-интерфейса qBittorrent' },
     { name: 'user', label: 'Логин' },
     { name: 'pass', label: 'Пароль', type: 'password' },
     { type: 'heading', label: 'Пути' },
     { name: 'map_from', label: 'Путь в qBittorrent', placeholder: '/data/torrents', hint: 'начало пути к данным у qBittorrent' },
-    { name: 'map_to', label: 'Здесь', placeholder: '/downloads', hint: 'чем заменить; пусто — пути совпадают. Категория = подпапка внутри загрузок' },
+    { name: 'map_to', label: 'Здесь', placeholder: '/downloads/<логин>/downloads', hint: 'чем заменить; пусто — пути совпадают. Категория = подпапка внутри вашего downloads' },
     { type: 'heading', label: 'Что переносить' },
     { name: 'paused_as_paused', label: 'Остановленные в qBittorrent — добавить на паузе', type: 'check', value: true },
     { name: 'trackers', label: 'Трекеры', type: 'check', value: true },

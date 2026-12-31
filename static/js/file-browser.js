@@ -276,7 +276,7 @@ class FileBrowser extends HTMLElement {
     this.path = path;
     // крошки downloads/a/b
     const crumbs = this.$('.crumbs');
-    crumbs.innerHTML = '<a data-p="">downloads</a>';
+    crumbs.innerHTML = '<a data-p="" title="корень">⌂</a>'; // корень виртуальный: downloads/ — своё, shared/ — общее
     let acc = '';
     for (const part of path.split('/').filter(Boolean)) {
       acc = acc ? `${acc}/${part}` : part;
@@ -340,13 +340,15 @@ class FileBrowser extends HTMLElement {
     // админ чужое не удаляет (как и в списке торрентов); файлы без владельца — можно
     const own = e.owners || [];
     const foreign = this.admin && own.length > 0 && !own.includes(this.meName);
+    // общее и корень — только чтение (сервер тоже запретит); админ может везде
+    const ro = !this.admin && (!this.path || this.path === 'shared' || this.path.startsWith('shared/'));
     li.innerHTML = `${pic ? `<div class="th" data-src="${esc(fileUrl(pic))}" data-seed="${seedOf(e.path)}"></div>` : `<div class="th ic">${icon}</div>`}
       ${dir && e.preview ? '<span class="fdbadge">📁</span>' : ''}
       <span class="nm">${esc(e.name)}</span><span class="sz">${dir ? '' : fmtSize(e.size)}</span>
       ${own.length ? `<span class="own" title="${esc(own.join(', '))}">👤 ${esc(own.slice(0, 2).join(', '))}${own.length > 2 ? ` +${own.length - 2}` : ''}</span>` : ''}
       <span class="acts">
         ${dir ? '' : `<a class="btn dl" href="${url}" download="${esc(e.name)}" title="скачать">⬇</a>${k ? '<button class="pv" title="просмотр">▶</button>' : ''}`}
-        <button class="nfo" title="информация">ℹ</button>${foreign ? '' : '<button class="rm" title="удалить">✕</button>'}
+        <button class="nfo" title="информация">ℹ</button>${foreign || ro ? '' : '<button class="rm" title="удалить">✕</button>'}
       </span>`;
     const open = () => (dir ? this.load(e.path) : k ? viewer(fileUrl(e.path), e.name, k) : li.querySelector('.dl')?.click());
     // клик — выделить (одну), двойной — открыть; клики по кнопкам плитки не считаются

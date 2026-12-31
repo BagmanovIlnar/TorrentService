@@ -206,6 +206,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/torrents/{hash}/pause", post(api::post_pause))
         .route("/torrents/{hash}/resume", post(api::post_resume))
         .route("/torrents/{hash}/category", post(api::post_category))
+        .route("/torrents/{hash}/share", post(api::post_share))
         .route("/torrents/{hash}/tags", post(api::post_tags))
         .route("/torrents/{hash}/limits", post(api::post_limits))
         .route("/torrents/{hash}/speed", post(api::post_speed))

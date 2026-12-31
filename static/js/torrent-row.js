@@ -6,7 +6,7 @@ const now = () => Math.floor(Date.now() / 1000);
 // Описание колонок: get — ключ сортировки, html — ячейка. Порядок = порядок в таблице.
 export const COLS = {
   name: { label: 'Имя', get: (t) => t.name.toLowerCase(), html: (t) => {
-    const sub = [t.category ? `<span class="cat">${esc(t.category)}</span>` : '', t.error ? `<span class="error">${esc(t.error)}</span>` : '', t.subscribers.length > 1 ? `<span class="cat">(${esc(t.subscribers.join(', '))})</span>` : ''].filter(Boolean).join(' · ');
+    const sub = [t.category ? `<span class="cat">${esc(t.category)}</span>` : '', t.error ? `<span class="error">${esc(t.error)}</span>` : '', t.shared ? '👥 общий' : '', t.mine === false ? `👤 ${esc(t.subscribers[0] || '')}` : ''].filter(Boolean).join(' · ');
     return `<div class="name" title="${esc(t.name)}">${esc(t.name)}${sub ? `<br><span class="sub">${sub}</span>` : ''}</div>`;
   } },
   size: { label: 'Размер', num: true, get: (t) => t.size, html: (t) => fmtSize(t.size) },

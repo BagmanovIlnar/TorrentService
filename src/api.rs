@@ -57,17 +57,18 @@ pub fn own_torrent(app: &App, user: &str, hash: &str) -> Option<(TorrentRec, Arc
     Some((rec, t))
 }
 
-/// Свой торрент или — админу — любой, но только смотреть (детали, файлы, экспорт, поток).
-/// Чужое меняют только подписчики.
+/// Свой торрент, расшаренный (только смотреть) или — админу — любой (тоже только смотреть).
+/// Чужое меняет только владелец.
 pub fn visible_torrent(app: &App, user: &str, hash: &str) -> Option<(TorrentRec, Arc<ManagedTorrent>)> {
     if let Some(x) = own_torrent(app, user, hash) {
         return Some(x);
     }
     let p = app.persist.lock().unwrap();
-    if !state::is_admin(&p, user) {
+    let rec = p.torrents.get(hash)?;
+    if !(rec.shared || state::is_admin(&p, user)) {
         return None;
     }
-    let rec = p.torrents.get(hash)?.clone();
+    let rec = rec.clone();
     drop(p);
     let t = app.session.get(rec.id.into())?;
     Some((rec, t))
@@ -84,7 +85,6 @@ pub async fn add_torrent(
 ) -> anyhow::Result<(String, usize)> {
     let settings = app.persist.lock().unwrap().settings.clone();
     let mut opts = opts.clone();
-    let mut created: Vec<String> = Vec::new(); // категории, созданные на лету этим запросом
     if let Some(c) = &opts.category {
         let c = c.trim().to_string();
         if c.is_empty() || c.len() > 256 {
@@ -92,7 +92,7 @@ pub async fn add_torrent(
         }
         let mut p = app.persist.lock().unwrap();
         if !p.categories.get(user).map(|l| l.contains(&c)).unwrap_or(false) {
-            created = state::category_add(&mut p, user, &c);
+            state::category_add(&mut p, user, &c);
             app.save(&p);
         }
         opts.category = Some(c);
@@ -103,12 +103,19 @@ pub async fn add_torrent(
         }
     }
     opts.paused |= settings.start_paused && !opts.ignore_start_paused;
-    let (hash, id) = crate::torrent::add(&app.session, source, &app.downloads_dir, &opts).await?;
+    // свои файлы: <downloads>/<user>/downloads/<категория>/…
+    let root = crate::torrent::user_root(&app.downloads_dir, user);
+    std::fs::create_dir_all(&root)?;
+    let (hash, id) = crate::torrent::add(&app.session, source, &root, &opts).await?;
+    let t = app.session.get(id.into());
     {
         let mut p = app.persist.lock().unwrap();
-        // true = добавлен впервые; false = уже был (у меня или у другого юзера) — тогда это лишь подписка
-        // на общий экземпляр: файлы уже лежат в категории первого подписчика, его лимиты не трогаем
-        let fresh = state::subscribe(&mut p, &hash, TorrentRec::new(id, opts.category.clone(), user), user);
+        // один infohash = один экземпляр в сессии librqbit: вторую копию не заводим
+        if let Err(owner) = state::subscribe(&mut p, &hash, TorrentRec::new(id, opts.category.clone(), user)) {
+            anyhow::bail!(
+                if owner == user { "этот торрент уже есть у вас".to_string() } else { format!("этот торрент уже добавил {owner} — попросите его расшарить (ПКМ → Расшарить)") }
+            );
+        }
         if !tags.is_empty() {
             let registry = p.tags.entry(user.to_string()).or_default();
             for t in &tags {
@@ -117,29 +124,56 @@ pub async fn add_torrent(
                 }
             }
             registry.sort();
-            p.torrents.get_mut(&hash).unwrap().tags.insert(user.to_string(), tags);
         }
-        // расшаренный торрент в категорию этого запроса не попал — созданные на лету пустые уберём
-        let unused_cat = (!fresh).then_some((created, opts.category.clone().filter(|c| p.torrents[&hash].category.as_deref() != Some(c.as_str()))));
         let rec = p.torrents.get_mut(&hash).unwrap();
-        if fresh {
-            rec.dl_limit = opts.dl_limit;
-            rec.up_limit = opts.up_limit;
-        }
-        // категорию, выбранную при добавлении расшаренного торрента, убираем, если она осталась пустой
-        if let Some((created, Some(c))) = unused_cat {
-            // сами и ставшие пустыми родительские ("a/b/c" -> "a/b", "a"), пока не встретим занятую
-            for path in created.iter().rev().take_while(|p| c.starts_with(p.as_str())) {
-                let used = p.torrents.values().any(|r| r.subscribers.iter().any(|s| s == user) && state::category_matches(r.category.as_deref(), path));
-                if used {
-                    break;
-                }
-                state::category_delete(&mut p, user, path);
-            }
+        rec.dl_limit = opts.dl_limit;
+        rec.up_limit = opts.up_limit;
+        if !tags.is_empty() {
+            rec.tags.insert(user.to_string(), tags);
         }
         app.save(&p);
     }
+    // сам .torrent — пользователю: <downloads>/<user>/torrents/<имя>.torrent
+    if let Some(t) = t {
+        save_torrent_file(app, user, &hash, &t);
+    }
     Ok((hash, id))
+}
+
+/// Копия .torrent-файла у пользователя (байты — из метаданных торрента). Ошибка не критична — только в журнал.
+fn save_torrent_file(app: &App, user: &str, hash: &str, t: &Arc<ManagedTorrent>) {
+    let name = t.name().unwrap_or_default();
+    let safe: String = name.chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).take(200).collect();
+    let stem = if safe.is_empty() || safe == "." || safe == ".." { hash } else { &safe };
+    let file = app.downloads_dir.join(user).join("torrents").join(format!("{stem}.torrent"));
+    let Some(bytes) = crate::torrent::torrent_bytes(t) else { return };
+    if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|_| std::fs::write(&file, bytes)) {
+        tracing::warn!("не сохранился .torrent {}: {e}", file.display());
+    }
+}
+
+/// После переноса файлов на диске: librqbit держит путь при добавлении (и сохраняет его в своей сессии),
+/// поэтому перезапускаем торрент с новым путём — состояние записи уже обновлено. Пауза и выбор файлов
+/// сохраняются, идёт проверка файлов.
+async fn relocate(app: &App, hash: &str, t: &ManagedTorrent, move_from: Option<(&std::path::Path, Option<&str>)>) -> Result<(), String> {
+    // начальная проверка держит файлы открытыми (session.delete лишь просит её остановиться, и она успевает
+    // пересоздать файлы по старым путям): ждём её конца, недолго — иначе просим повторить
+    if move_from.is_some() {
+        let waited = std::time::Instant::now();
+        while matches!(t.stats().state, librqbit::TorrentStatsState::Initializing { .. }) {
+            if waited.elapsed() > std::time::Duration::from_secs(10) {
+                return Err("идёт проверка файлов — повторите через минуту".into());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+    let (rec, trackers) = {
+        let p = app.persist.lock().unwrap();
+        let rec = p.torrents.get(hash).cloned().ok_or("not found")?;
+        let trackers = t.shared().trackers.iter().map(|u| u.to_string()).collect::<Vec<_>>();
+        (rec, trackers)
+    };
+    crate::torrent::restart(app, hash, &rec, trackers, rec.dl_limit, rec.up_limit, move_from).await.map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn info_of(app: &App, hash: &str, user: &str) -> Option<TorrentInfo> {
@@ -375,18 +409,48 @@ pub async fn set_category(app: &App, user: &str, hash: &str, cat: Option<String>
     if !stats.finished && stats.progress_bytes < stats.total_bytes {
         return Err("торрент ещё качается: перенос файлов возможен после завершения".into());
     }
-    let old_dir = crate::torrent::output_dir(&app.downloads_dir, rec.category.as_deref());
-    let new_dir = crate::torrent::output_dir(&app.downloads_dir, cat.as_deref());
-    if old_dir != new_dir {
-        crate::torrent::move_torrent_files(&t, &old_dir, &new_dir).map_err(|e| e.to_string())?;
+    let old = (crate::torrent::data_root(app, &rec), rec.category.as_deref());
+    let moved = rec.category != cat;
+    {
+        let mut p = app.persist.lock().unwrap();
+        if let Some(r) = p.torrents.get_mut(hash) {
+            r.category = cat;
+            r.seeding_paused = None; // у новой категории могут быть свои лимиты
+        }
+        app.save(&p);
     }
-    let mut p = app.persist.lock().unwrap();
-    if let Some(r) = p.torrents.get_mut(hash) {
-        r.category = cat;
-        r.seeding_paused = None; // у новой категории могут быть свои лимиты
+    relocate(app, hash, &t, moved.then_some((&old.0, old.1))).await
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct ShareReq {
+    pub shared: bool,
+}
+
+/// POST /torrents/{hash}/share — расшарить всем (файлы переезжают в общий shared/) или убрать из общих
+/// (обратно владельцу). Только владелец. Торрент перезапускается на новом месте: идёт проверка файлов.
+#[utoipa::path(post, path = "/torrents/{hash}/share", request_body = ShareReq, responses((status = 200), (status = 404), (status = 409)))]
+pub async fn post_share(user: CurrentUser, State(app): State<App>, Path(hash): Path<String>, Json(req): Json<ShareReq>) -> Response {
+    let Some((rec, t)) = own_torrent(&app, &user.0, &hash) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if rec.shared == req.shared {
+        return StatusCode::OK.into_response();
     }
-    app.save(&p);
-    Ok(())
+    {
+        let mut p = app.persist.lock().unwrap();
+        if let Some(r) = p.torrents.get_mut(&hash) {
+            r.shared = req.shared;
+        }
+        app.save(&p);
+    }
+    // метаданных ещё нет (magnet только добавлен) — переносить нечего, торрент перезапустится уже в новом месте
+    let old_root = crate::torrent::data_root(&app, &rec);
+    let mv = t.with_metadata(|_| ()).is_ok().then_some((old_root.as_path(), rec.category.as_deref()));
+    match relocate(&app, &hash, &t, mv).await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::CONFLICT, e).into_response(),
+    }
 }
 
 /// POST /torrents/{hash}/category — смена категории с перемещением файлов.
@@ -488,7 +552,7 @@ pub async fn post_speed(
     let (dl, up) = (req.dl_limit.unwrap_or(rec.dl_limit), req.up_limit.unwrap_or(rec.up_limit));
     if req.restart {
         let trackers: Vec<String> = t.shared().trackers.iter().map(|u| u.to_string()).collect();
-        match crate::torrent::restart(&app, &hash, &rec, trackers, dl, up).await {
+        match crate::torrent::restart(&app, &hash, &rec, trackers, dl, up, None).await {
             Ok(_) => {}
             Err(e) => return (StatusCode::CONFLICT, e.to_string()).into_response(),
         }

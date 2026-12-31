@@ -63,6 +63,23 @@ pub struct AddOpts {
     pub ignore_start_paused: bool,
 }
 
+/// Корень данных пользователя: <downloads>/<user>/downloads (категории — подпапки в нём)
+pub fn user_root(downloads_dir: &Path, user: &str) -> PathBuf {
+    downloads_dir.join(user).join("downloads")
+}
+
+/// Где лежат файлы торрента: общий shared/, старая раскладка (<downloads>/<категория>)
+/// или <downloads>/<владелец>/downloads/<категория>
+pub fn data_root(app: &App, rec: &TorrentRec) -> PathBuf {
+    if rec.shared {
+        app.downloads_dir.join("shared")
+    } else if rec.legacy {
+        app.downloads_dir.clone()
+    } else {
+        user_root(&app.downloads_dir, state::owner(rec))
+    }
+}
+
 pub fn output_dir(downloads_dir: &Path, category: Option<&str>) -> PathBuf {
     category
         .map(|c| downloads_dir.join(c))
@@ -89,25 +106,29 @@ pub fn save_path(downloads_dir: &Path, category: Option<&str>) -> String {
     s
 }
 
+/// Папка данных торрента относительно downloads/ (категория внутри корня данных)
+fn folder_rel(app: &App, rec: &TorrentRec) -> String {
+    let root = data_root(app, rec);
+    let dir = output_dir(&root, rec.category.as_deref());
+    dir.strip_prefix(&app.downloads_dir).map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+}
+
 /// Путь данных торрента: однофайловый — <категория>/<файл>, многофайловый — <категория>/<имя>;
 /// magnet без метаданных — по имени. Нужен и «Файлам» (чье это в каталоге).
 pub fn content_path(app: &App, rec: &TorrentRec, t: &ManagedTorrent, name: &str) -> String {
     let root = t
         .with_metadata(|m| if m.file_infos.len() == 1 { m.file_infos[0].relative_filename.display().to_string() } else { name.to_string() })
         .unwrap_or_else(|_| name.to_string());
-    format!("{}{root}", save_path(&app.downloads_dir, rec.category.as_deref()))
+    format!("{}{root}", save_path(&data_root(app, rec), rec.category.as_deref()))
 }
 
-/// Добавить magnet или .torrent-байты. Дедуп внутри librqbit: AlreadyManaged
-/// означает, что закачка уже есть — юзер просто подписывается на неё
-/// (подписка — в state::subscribe, её делает вызывающий без await под локом).
-///
-/// Два шага: сначала только метаданные (list_only; для magnet — у трекеров/DHT), чтобы узнать
-/// имя и число файлов, затем добавление из байтов .torrent в папку как в qBittorrent (torrent_dir).
+/// Добавить magnet или .torrent-байты в <root>/<категория>/<имя> (root — user_root или data_root).
+/// Один infohash = один экземпляр в сессии: если торрент уже есть, возвращаем его id,
+/// а вызывающий (state::subscribe) отказывает с именем владельца.
 pub async fn add(
     session: &SharedSession,
     source: AddTorrent<'_>,
-    downloads_dir: &Path,
+    root: &Path,
     opts: &AddOpts,
 ) -> anyhow::Result<(String, usize)> {
     let make_opts = || AddTorrentOptions {
@@ -120,8 +141,7 @@ pub async fn add(
         },
         ..Default::default()
     };
-    // Дедуп: торрент уже в сессии (его добавил другой пользователь) — не ждём метаданных из сети,
-    // отдаём готовый экземпляр; вызывающий лишь подпишет юзера.
+    // торрент уже в сессии — не ждём метаданных из сети, отдаём готовый экземпляр
     if let AddTorrent::Url(magnet) = &source {
         if let Some(id20) = Magnet::parse(magnet).ok().and_then(|m| m.as_id20()) {
             if let Some(t) = session.get(id20.into()) {
@@ -136,7 +156,7 @@ pub async fn add(
     let multi = meta.info.iter_file_details().count() > 1;
     let name = meta.info.name().map(|s| s.into_owned()).unwrap_or_else(|| hex::encode(meta.info_hash.0));
     let add_opts = AddTorrentOptions {
-        output_folder: Some(torrent_dir(downloads_dir, opts.category.as_deref(), &name, multi).display().to_string()),
+        output_folder: Some(torrent_dir(root, opts.category.as_deref(), &name, multi).display().to_string()),
         initial_peers: (!meta.seen_peers.is_empty()).then(|| meta.seen_peers.clone()),
         ..make_opts()
     };
@@ -194,6 +214,10 @@ pub struct TorrentInfo {
     pub subscribers: Vec<String>,
     /// текущий юзер — подписчик; админ видит и чужие, но менять их не может
     pub mine: bool,
+    /// расшарен всем (владелец может снять); чужие расшаренные видны только для чтения
+    pub shared: bool,
+    /// папка данных торрента, как путь в «Файлах» (для «Открыть папку»)
+    pub folder: String,
     /// 0..1
     pub progress: f64,
     pub size: u64,
@@ -245,10 +269,10 @@ pub fn list_user(
     category_filter: Option<&str>,
 ) -> Vec<TorrentInfo> {
     let mut out = Vec::new();
-    // админ видит торренты всех пользователей (только смотрит)
+    // админ видит торренты всех пользователей, расшаренные видны всем (только смотрят)
     let all = state::is_admin(p, user);
     for (hash, rec) in &p.torrents {
-        if !all && !rec.subscribers.iter().any(|s| s == user) {
+        if !state::visible(rec, user, all) {
             continue;
         }
         if let Some(f) = category_filter {
@@ -315,7 +339,7 @@ pub fn build_info(
     let meta = t.with_metadata(|m| (m.info.info().piece_length, m.file_infos.len(), m.info.info().private));
     let (piece_size, num_files, private) = meta.unwrap_or((0, 0, false));
     // (with_metadata возвращает Result: метаданные ещё не получены для magnet-торрента)
-    let sp = save_path(&app.downloads_dir, rec.category.as_deref());
+    let sp = save_path(&data_root(app, rec), rec.category.as_deref());
     let cp = content_path(app, rec, t, &name);
     TorrentInfo {
         hash: hash.to_string(),
@@ -324,6 +348,8 @@ pub fn build_info(
         category: rec.category.clone(),
         tags: viewer.map(|u| state::torrent_tags(rec, u)).unwrap_or_default(),
         subscribers: rec.subscribers.clone(),
+        shared: rec.shared,
+        folder: viewer.map(|u| crate::files::to_virtual(u, &folder_rel(app, rec))).unwrap_or_default(),
         mine: viewer.is_some_and(|u| rec.subscribers.iter().any(|s| s == u)),
         progress,
         size: total,
@@ -400,7 +426,7 @@ pub fn trackers_map(app: &App, p: &Persisted, user: &str) -> std::collections::H
     let mut map: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let all = state::is_admin(p, user); // админ видит трекеры всех торрентов
     for (hash, rec) in &p.torrents {
-        if !all && !rec.subscribers.iter().any(|s| s == user) {
+        if !state::visible(rec, user, all) {
             continue;
         }
         let Some(t) = app.session.get(rec.id.into()) else { continue };
@@ -477,6 +503,9 @@ pub async fn set_wanted_files(app: &App, t: &Arc<ManagedTorrent>, wanted: HashSe
 
 /// Перезапустить торрент (те же файлы): новые трекеры и/или лимиты скорости.
 /// librqbit не умеет менять их на лету — перезапуск = проверка существующих файлов в фоне.
+/// Перезапуск торрента (новый id): смена трекеров/лимитов/пути. `move_from` = (старый корень данных, старая
+/// категория) — перенести файлы оттуда в data_root(rec)/<категория>: СНАЧАЛА останавливаем (удаляем из сессии),
+/// и только потом переносим — проверка файлов работающего торрента держит их открытыми.
 pub async fn restart(
     app: &App,
     hash: &str,
@@ -484,13 +513,21 @@ pub async fn restart(
     trackers: Vec<String>,
     dl_limit: u64,
     up_limit: u64,
+    move_from: Option<(&Path, Option<&str>)>,
 ) -> anyhow::Result<usize> {
     let t = app.session.get(rec.id.into()).ok_or_else(|| anyhow::anyhow!("not in session"))?;
     let bytes = t.with_metadata(|m| m.torrent_bytes.clone()).unwrap_or_default();
     let name = t.name().unwrap_or_default();
     let only_files = t.only_files();
     let paused = t.is_paused();
+    let rels: Vec<std::path::PathBuf> = t.with_metadata(|m| m.file_infos.iter().map(|f| f.relative_filename.clone()).collect()).unwrap_or_default();
     app.session.delete(rec.id.into(), false).await?;
+    if let Some((old_root, old_category)) = move_from {
+        // папка данных: многофайловый — <корень>/<категория>/<имя>/, однофайловый — <корень>/<категория>/
+        let multi = rels.len() > 1;
+        let old_base = output_dir(old_root, old_category);
+        move_files(&rels, &torrent_dir(old_root, old_category, &name, multi), &torrent_dir(&data_root(app, rec), rec.category.as_deref(), &name, multi), &old_base)?;
+    }
     let source = if !bytes.is_empty() {
         AddTorrent::from_bytes(bytes)
     } else {
@@ -499,7 +536,7 @@ pub async fn restart(
     let (_, id) = add(
         &app.session,
         source,
-        &app.downloads_dir,
+        &data_root(app, rec),
         &AddOpts {
             category: rec.category.clone(),
             paused,
@@ -671,18 +708,14 @@ pub async fn tick(app: &App) {
 /// Перенос файлов торрента в новую категорию (только для завершённых:
 /// качающийся торрент пишет в старые пути, двигать его нельзя).
 /// Возвращает перенесённые файлы; пустые каталоги в старом месте подчищаются.
-pub fn move_torrent_files(
-    t: &ManagedTorrent,
-    old_dir: &Path,
-    new_dir: &Path,
-) -> anyhow::Result<usize> {
-    let rels: Vec<std::path::PathBuf> =
-        t.with_metadata(|m| m.file_infos.iter().map(|f| f.relative_filename.clone()).collect())?;
-    tracing::info!("move: {} files, rels={:?}", rels.len(), rels.first());
+/// Перенести файлы торрента (rels — относительно его папки данных). `stop_at` — старый <корень>/<категория>:
+/// опустевшие папки внутри него подчищаем, его самого и выше — нет. -> сколько перенесли.
+pub fn move_files(rels: &[std::path::PathBuf], old_dir: &Path, new_dir: &Path, stop_at: &Path) -> anyhow::Result<usize> {
+    tracing::info!("move: {} files {} -> {}", rels.len(), old_dir.display(), new_dir.display());
     anyhow::ensure!(!rels.is_empty(), "no file info yet");
     std::fs::create_dir_all(new_dir)?;
     let mut moved = 0;
-    for rel in &rels {
+    for rel in rels {
         let from = old_dir.join(rel);
         let to = new_dir.join(rel);
         if !from.exists() {
@@ -698,12 +731,12 @@ pub fn move_torrent_files(
         }
         moved += 1;
     }
-    // подчистить опустевшие каталоги в старом месте (remove_dir удаляет только пустые)
+    // подчистить опустевшие каталоги в старом месте (remove_dir удаляет только пустые), не выше stop_at
     let mut d = rels
         .first()
         .and_then(|r| old_dir.join(r).parent().map(|p| p.to_path_buf()));
     while let Some(dir) = d {
-        if !std::fs::remove_dir(&dir).is_ok() {
+        if dir == stop_at || !std::fs::remove_dir(&dir).is_ok() {
             break;
         }
         d = dir.parent().map(|p| p.to_path_buf());

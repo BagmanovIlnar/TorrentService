@@ -36,7 +36,7 @@ tpl.innerHTML = `
   th.num { text-align: right; }
   th.chk { width: 28px; cursor: default; }
   .empty { padding: 40px; }
-  tr.grp td { background: var(--panel2); color: var(--accent); font-weight: 600; padding: 7px 10px; border-top: 1px solid var(--border); }
+  tr.grp td { background: var(--panel2); color: var(--accent); font-weight: 600; padding: 7px 10px; border-top: 1px solid var(--border); cursor: pointer; user-select: none; }
   tr.grp .cnt { color: var(--muted); font-weight: 400; margin-left: 8px; }
 </style>
 <div class="toolbar">
@@ -173,26 +173,29 @@ class TorrentList extends HTMLElement {
     this.$('.cnt').textContent = `${rows.length} из ${this.lastList.length}`;
     this.$('.empty').hidden = rows.length > 0;
     const tbody = this.$('tbody');
-    // группы по владельцу (первый подписчик) — только админ; appendChild переставляет готовые строки в порядок сортировки
+    // иерархия: «Мои» и «Расшаренные» у всех; админу сверх того — прочие пользователи по владельцу.
+    // Заголовок группы сворачивается кликом. appendChild переставляет готовые строки в порядок сортировки.
     const groups = new Map();
     for (const t of rows) {
-      const g = this.admin ? t.subscribers[0] : '';
+      const g = t.mine ? 'Мои' : t.shared ? 'Расшаренные' : `👤 ${t.subscribers[0] || ''}`;
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g).push(t);
     }
+    const order = (g) => (g === 'Мои' ? 0 : g === 'Расшаренные' ? 1 : 2);
     const seen = new Set(), seenGroups = new Set();
-    for (const [owner, list] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
-      if (this.admin) {
-        seenGroups.add(owner);
-        let tr = tbody.querySelector(`tr.grp[data-owner="${CSS.escape(owner)}"]`);
-        if (!tr) {
-          tr = document.createElement('tr');
-          tr.className = 'grp';
-          tr.dataset.owner = owner;
-        }
-        tr.innerHTML = `<td colspan="${this.cols.length + 2}">${esc(owner)}<span class="cnt">${list.length}</span></td>`;
-        tbody.appendChild(tr);
+    for (const [group, list] of [...groups].sort((a, b) => order(a[0]) - order(b[0]) || a[0].localeCompare(b[0]))) {
+      seenGroups.add(group);
+      let tr = tbody.querySelector(`tr.grp[data-g="${CSS.escape(group)}"]`);
+      if (!tr) {
+        tr = document.createElement('tr');
+        tr.className = 'grp';
+        tr.dataset.g = group;
+        tr.onclick = () => { tr.classList.toggle('closed'); this.render(); };
       }
+      const closed = tr.classList.contains('closed');
+      tr.innerHTML = `<td colspan="${this.cols.length + 2}" title="свернуть/развернуть">${closed ? '▸' : '▾'} ${esc(group)}<span class="cnt">${list.length}</span></td>`;
+      tbody.appendChild(tr);
+      if (closed) continue;
       for (const t of list) {
         seen.add(t.hash);
         let row = tbody.querySelector(`torrent-row[hash="${CSS.escape(t.hash)}"]`);
@@ -210,7 +213,7 @@ class TorrentList extends HTMLElement {
         tbody.appendChild(row);
       }
     }
-    tbody.querySelectorAll('tr.grp').forEach((r) => { if (!seenGroups.has(r.dataset.owner)) r.remove(); });
+    tbody.querySelectorAll('tr.grp').forEach((r) => { if (!seenGroups.has(r.dataset.g)) r.remove(); });
     tbody.querySelectorAll('torrent-row').forEach((r) => { if (!seen.has(r.getAttribute('hash'))) r.remove(); });
     // удалённые из списка — убрать из выделения
     for (const h of [...this.sel]) if (!this.lastList.some((t) => t.hash === h)) this.sel.delete(h);
@@ -270,7 +273,7 @@ class TorrentList extends HTMLElement {
     if (action === 'delete') {
       const names = hashes.map((h) => this.lastList.find((t) => t.hash === h)?.name).filter(Boolean);
       if (!confirm(hashes.length === 1 ? `Удалить «${names[0] || hashes[0]}»?` : `Удалить ${hashes.length} торрентов?`)) return;
-      const df = confirm('Стереть файлы с диска?\nОК — да (если вы последний подписчик)\nОтмена — только отписаться');
+      const df = confirm('Стереть файлы с диска?\nОК — да\nОтмена — оставить файлы');
       return this.run(hashes, (h) => api.deleteTorrent(h, df));
     }
   }
@@ -297,6 +300,7 @@ class TorrentList extends HTMLElement {
         await one((h) => api.setLimits(h, lim));
       } },
       { label: 'Лимит скорости…', action: () => this.setSpeed(hashes, t) },
+      { label: t.shared ? 'Убрать из общих' : 'Расшарить всем', disabled: many, action: () => api.shareTorrent(hash, !t.shared).then(() => this.refresh()).catch((ex) => alert(ex.message)) }, // файлы переезжают в shared/ и обратно
       { label: 'Очередь ▸', action: (ev) => showMenu(ev?.clientX || e.clientX + 100, ev?.clientY || e.clientY, [
         { label: 'Выше всех', action: () => one((h) => api.setPriority(h, 'top')) },
         { label: 'Выше', action: () => one((h) => api.setPriority(h, 'up')) },
@@ -315,7 +319,7 @@ class TorrentList extends HTMLElement {
       { label: 'Экспорт .torrent', disabled: many, action: async () => {
         try { const r = await api.exportTorrent(hash); download(await r.blob(), `${t.name}.torrent`); } catch (ex) { alert(ex.message); }
       } },
-      { label: 'Открыть папку', disabled: many, action: () => document.dispatchEvent(new CustomEvent('nav', { detail: { view: 'files', path: t.category || '' } })) },
+      { label: 'Открыть папку', disabled: many, action: () => document.dispatchEvent(new CustomEvent('nav', { detail: { view: 'files', path: t.folder } })) },
       { label: '▶ Воспроизвести', disabled: many, action: () => this.play(hash) },
     ]);
   }

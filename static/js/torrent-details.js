@@ -136,6 +136,7 @@ class TorrentDetails extends HTMLElement {
           <h3>Информация</h3>
           ${this.kv('Размер', `${fmtSize(t.size)} · файлов: ${t.num_files || '—'}`)}
           ${this.kv('Категория', esc(t.category || '—'))}
+          ${t.shared ? this.kv('Доступ', 'расшарен всем пользователям 👥') : ''}
           ${this.kv('Теги', t.tags.map((x) => `<span class="chip tag">${esc(x)}</span>`).join(' ') || '—')}
           ${this.kv('Подписчики', esc(t.subscribers.join(', ')))}
           ${this.kv('InfoHash v1', `${t.hash} ${this.link('копировать', t.hash)}`)}

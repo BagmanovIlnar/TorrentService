@@ -160,8 +160,15 @@ pub struct TorrentRec {
     /// внутренний id librqbit (в API наружу не торчит)
     pub id: usize,
     pub category: Option<String>,
-    /// один экземпляр закачки на всех: дедуп по хешу
+    /// владелец = первый подписчик; остальные подписчики были только при старом автодедупе
     pub subscribers: Vec<String>,
+    /// расшарен всем: виден каждому пользователю (только смотрят), файлы лежат в общем shared/
+    #[serde(default)]
+    pub shared: bool,
+    /// файлы лежат по старой раскладке (<downloads>/<категория>/…), а не в <downloads>/<владелец>/downloads/.
+    /// Записи без поля (до перестройки) — старые; new() ставит false.
+    #[serde(default = "legacy_layout")]
+    pub legacy: bool,
     pub added_at: u64,
     pub completed_at: Option<u64>,
     /// per-user пауза: юзер -> "running"|"paused". Движок ставится на паузу,
@@ -193,6 +200,8 @@ impl TorrentRec {
             id,
             category,
             subscribers: vec![user.to_string()],
+            shared: false,
+            legacy: false,
             added_at: now(),
             completed_at: None,
             user_states: HashMap::from([(user.to_string(), USER_RUNNING.to_string())]),
@@ -404,25 +413,30 @@ pub fn priority_shift(p: &mut Persisted, hashes: &[String], delta: i32, top: boo
     }
 }
 
-// --- подписки и пауза ---
+// --- владелец и видимость ---
 
-/// Подписка юзера на торрент (дедуп: один экземпляр файлов на всех).
-/// true = добавлен впервые в state (новый торрент).
-pub fn subscribe(p: &mut Persisted, hash: &str, rec: TorrentRec, user: &str) -> bool {
-    match p.torrents.get_mut(hash) {
-        Some(existing) => {
-            if !existing.subscribers.iter().any(|s| s == user) {
-                existing.subscribers.push(user.to_string());
-                // новый подписчик по умолчанию хочет качать
-                existing
-                    .user_states
-                    .insert(user.to_string(), USER_RUNNING.to_string());
-            }
-            false
-        }
+fn legacy_layout() -> bool {
+    true
+}
+
+/// Виден ли торрент пользователю: свой, расшаренный или (админу) любой.
+pub fn visible(rec: &TorrentRec, user: &str, is_admin: bool) -> bool {
+    rec.shared || is_admin || rec.subscribers.iter().any(|s| s == user)
+}
+
+/// Владелец (первый подписчик).
+pub fn owner(rec: &TorrentRec) -> &str {
+    rec.subscribers.first().map(String::as_str).unwrap_or_default()
+}
+
+/// Регистрирует новый торрент за пользователем. Err = имя владельца: торрент с таким хешем уже есть
+/// (librqbit держит один экземпляр на infohash — вторую копию не завести; пусть владелец расшарит).
+pub fn subscribe(p: &mut Persisted, hash: &str, rec: TorrentRec) -> Result<(), String> {
+    match p.torrents.get(hash) {
+        Some(existing) => Err(owner(existing).to_string()),
         None => {
             p.torrents.insert(hash.to_string(), rec);
-            true
+            Ok(())
         }
     }
 }
@@ -570,6 +584,19 @@ pub fn init(config: &Config) -> anyhow::Result<Persisted> {
     fs::create_dir_all(&config.downloads_dir)?;
     fs::create_dir_all(&config.persist_dir)?;
     let mut p = load(&config.persist_dir);
+    // старый автодедуп подписывал нескольких пользователей на один экземпляр: теперь это «расшарен»,
+    // владелец — первый подписчик (идемпотентно, после первого старта подписчик всегда один)
+    for rec in p.torrents.values_mut() {
+        if rec.subscribers.len() > 1 {
+            rec.shared = true;
+            for extra in rec.subscribers.drain(1..) {
+                rec.user_states.remove(&extra);
+                rec.tags.remove(&extra);
+            }
+        }
+    }
+    // общий каталог расшаренных
+    fs::create_dir_all(config.downloads_dir.join("shared"))?;
     // local-режим: сидируем из env ТОЛЬКО если пользователей ещё нет —
     // дальше правды в админке (env перезаписал бы созданных в UI).
     // Первый в LOCAL_USERS становится админом.
@@ -705,25 +732,32 @@ mod tests {
     }
 
     #[test]
-    fn subscribe_dedups_and_unsubscribe_refcounts() {
+    fn one_owner_per_hash_share_visibility_unsubscribe() {
         let mut s = p();
-        assert!(subscribe(&mut s, "h", rec(1, &["a"]), "a"));
-        assert!(!subscribe(&mut s, "h", rec(1, &[]), "b"));
-        assert_eq!(s.torrents["h"].subscribers, vec!["a", "b"]);
-        assert_eq!(s.torrents["h"].user_states["b"], USER_RUNNING);
-        assert!(unsubscribe(&mut s, "h", "a"));
-        assert!(s.torrents.contains_key("h"));
-        assert!(!unsubscribe(&mut s, "h", "b"));
+        assert_eq!(subscribe(&mut s, "h", rec(1, &["a"])), Ok(()));
+        // тот же infohash второй раз — не заводим, называем владельца
+        assert_eq!(subscribe(&mut s, "h", rec(1, &["b"])), Err("a".to_string()));
+        assert_eq!(s.torrents["h"].subscribers, vec!["a"]);
+        // чужой не видит, расшаренный — видит (только смотрит), админу — любой
+        assert!(!visible(&s.torrents["h"], "b", false));
+        s.torrents.get_mut("h").unwrap().shared = true;
+        assert!(visible(&s.torrents["h"], "b", false));
+        s.torrents.get_mut("h").unwrap().shared = false;
+        assert!(visible(&s.torrents["h"], "b", true));
+        // владелец один: его удаление убирает торрент
+        assert!(!unsubscribe(&mut s, "h", "a"));
         assert!(!s.torrents.contains_key("h"));
+        // старая запись без полелей shared/legacy — «расшарен» выключен, раскладка старая
+        let old: TorrentRec = serde_json::from_str(r#"{"id":1,"category":null,"subscribers":["a"],"added_at":0,"completed_at":null}"#).unwrap();
+        assert!(old.legacy && !old.shared);
+        assert!(!TorrentRec::new(1, None, "a").legacy);
     }
 
     #[test]
-    fn per_user_pause_engine_only_when_all_paused() {
+    fn owner_pause_is_engine_pause() {
         let mut s = p();
-        subscribe(&mut s, "h", rec(1, &["a"]), "a");
-        subscribe(&mut s, "h", rec(1, &[]), "b");
-        assert!(user_pause(&mut s, "h", "a"));
-        assert!(!user_pause(&mut s, "h", "b"));
+        subscribe(&mut s, "h", rec(1, &["a"])).unwrap();
+        assert!(!user_pause(&mut s, "h", "a")); // владелец один — его пауза останавливает движок
         assert!(user_resume(&mut s, "h", "a"));
         s.torrents.get_mut("h").unwrap().seeding_paused = Some("ratio".into());
         assert!(!want_running(&s.torrents["h"]));

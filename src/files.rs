@@ -7,19 +7,9 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use crate::torrent::user_root;
 use tower::ServiceExt;
 use std::time::UNIX_EPOCH;
-
-/// Разрешить путь только внутри DOWNLOADS_DIR: canonicalize закрывает и "../",
-/// и симлинки. Это граница доверия — DELETE сюда без проверки нельзя.
-pub fn resolve_safe(root_canonical: &Path, root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
-    let rel = rel.trim_start_matches('/');
-    anyhow::ensure!(!rel.contains('\0'), "bad path");
-    let candidate = root.join(rel);
-    let canonical = candidate.canonicalize()?;
-    anyhow::ensure!(canonical.starts_with(root_canonical), "path escapes root");
-    Ok(canonical)
-}
 
 #[derive(Deserialize, utoipa::IntoParams)]
 pub struct FilesQuery {
@@ -38,8 +28,8 @@ pub struct EntryInfo {
     pub modified: u64,
     /// для каталога: относительный путь первого видеофайла внутри (кадр для плитки)
     pub preview: Option<String>,
-    /// чье это: владельцы (первые подписчики) торрентов с таким путём данных, внутри него или под ним.
-    /// Только админу, остальные видят пустым (чужие торренты им не видны).
+    /// чье это: владельцы торрентов с таким путём данных, внутри него или под ним.
+    /// Только админу, остальные видят пустым.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub owners: Vec<String>,
 }
@@ -54,10 +44,73 @@ fn owners(cps: &[(String, String)], rel: &str) -> Vec<String> {
     v
 }
 
-/// Скачать/удалить/посмотреть можно только существующий путь внутри DOWNLOADS_DIR
-fn resolve(app: &App, rel: &str) -> Result<PathBuf, Response> {
+/// Скачать/удалить/посмотреть можно только существующий путь внутри DOWNLOADS_DIR — это граница доверия.
+///
+/// Виртуальный корень «Файлов»: `downloads/…` — своё (<downloads>/<user>/downloads), `shared/…` — общее.
+/// Остальное — как на диске: админу всё (каталоги других пользователей, их torrents/), обычному
+/// пользователю — только старая раскладка (<category>/…, до перестройки хранилища).
+/// Возвращает реальный путь и виртуальный префикс, которым дополняются пути вложенных записей.
+/// Err("not found") = нет пути, иначе — запрет.
+fn map_path(root: &Path, user: &str, users: &[String], is_admin: bool, rel: &str) -> anyhow::Result<(PathBuf, String)> {
+    let rel = rel.trim().trim_start_matches('/');
+    anyhow::ensure!(!rel.contains('\0'), "bad path");
+    let (base, prefix): (PathBuf, &str) = match rel.split_once('/') {
+        Some(("downloads", rest)) => (user_root(root, user).join(rest), "downloads"),
+        Some(("shared", rest)) => (root.join("shared").join(rest), "shared"),
+        _ if rel == "downloads" => (user_root(root, user), "downloads"),
+        _ if rel == "shared" => (root.join("shared"), "shared"),
+        _ => (root.join(rel), ""),
+    };
+    let real = base.canonicalize().map_err(|_| anyhow::anyhow!("not found"))?;
+    // downloads/ — не выше своего корня, shared/ — не выше общего, остальное — внутри downloads/.
+    // canonicalize закрывает и "../", и симлинки.
+    let allowed = match prefix {
+        "downloads" => user_root(root, user),
+        "shared" => root.join("shared"),
+        _ => root.to_path_buf(),
+    };
+    anyhow::ensure!(real.starts_with(&allowed), "path escapes root");
+    if prefix.is_empty() && !is_admin {
+        // чужие каталоги и свой <user>/torrents — мимо виртуальной схемы не пройти
+        anyhow::ensure!(
+            !users.iter().any(|u| real.starts_with(root.join(u))) && !real.starts_with(root.join(user)),
+            "forbidden"
+        );
+    }
+    Ok((real, prefix.to_string()))
+}
+
+pub fn vresolve(app: &App, user: &str, rel: &str) -> Result<(PathBuf, String), Response> {
     let root = app.downloads_dir.canonicalize().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())?;
-    resolve_safe(&root, &app.downloads_dir, rel).map_err(|_| StatusCode::FORBIDDEN.into_response())
+    let (users, is_admin) = {
+        let p = app.persist.lock().unwrap();
+        (p.users.keys().cloned().collect::<Vec<_>>(), crate::state::is_admin(&p, user))
+    };
+    map_path(&root, user, &users, is_admin, rel).map_err(|e| {
+        if e.to_string() == "not found" { StatusCode::NOT_FOUND.into_response() } else { StatusCode::FORBIDDEN.into_response() }
+    })
+}
+
+/// Путь относительно downloads/ → путь в «Файлах» для этого пользователя (своё показывается как downloads/…)
+pub fn to_virtual(user: &str, rel: &str) -> String {
+    let own = format!("{user}/downloads/");
+    match rel.strip_prefix(&own) {
+        Some(rest) => format!("downloads/{rest}"),
+        None => rel.to_string(),
+    }
+}
+
+/// Можно ли удалять: админ — где угодно; пользователь — только в своём downloads/ (не сам корень).
+/// Общие и старые (общие для всех) пути — только чтение.
+fn writable(app: &App, user: &str, rel: &str) -> bool {
+    if crate::state::is_admin(&app.persist.lock().unwrap(), user) {
+        return rel != "";
+    }
+    matches!(rel.trim().trim_start_matches('/').split_once('/'), Some(("downloads", rest)) if !rest.is_empty())
+}
+
+fn resolve(app: &App, user: &str, rel: &str) -> Result<PathBuf, Response> {
+    vresolve(app, user, rel).map(|(p, _)| p)
 }
 
 fn is_video(name: &str) -> bool {
@@ -101,21 +154,20 @@ fn find_preview(root: &Path, dir: &Path) -> Option<String> {
 
 const PLAYABLE: &[&str] = &["mp4", "m4v", "webm", "mov", "mkv"];
 
-/// GET /files — содержимое каталога в downloads/
+/// GET /files — содержимое каталога. path — виртуальный (см. vresolve); пусто = корень
+/// с двумя записями: downloads (своё) и shared (общее); админу сверх того — как на диске.
 #[utoipa::path(get, path = "/files", params(FilesQuery), responses((status = 200, body = [EntryInfo]), (status = 403)))]
 pub async fn get_files(user: CurrentUser, State(app): State<App>, Query(q): Query<FilesQuery>) -> Response {
-    let dir = match resolve(&app, q.path.as_deref().unwrap_or("")) {
-        Ok(p) => p,
+    let asked = q.path.as_deref().unwrap_or("").trim().trim_start_matches('/');
+    let (dir, _prefix) = match vresolve(&app, &user.0, asked) {
+        Ok(x) => x,
         Err(r) => return r,
     };
     let root = match app.downloads_dir.canonicalize() {
         Ok(r) => r,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let Ok(rd) = fs::read_dir(&dir) else {
-        return (StatusCode::BAD_REQUEST, "not a directory").into_response();
-    };
-    // админу — чье это: <путь данных торрента относительно downloads/, владелец>; замок state не держим во время обхода
+    // админу — чье это: <путь данных торрента в «Файлах», владелец>; замок state не держим во время обхода
     let cps: Vec<(String, String)> = {
         let p = app.persist.lock().unwrap();
         if !crate::state::is_admin(&p, &user.0) {
@@ -125,22 +177,45 @@ pub async fn get_files(user: CurrentUser, State(app): State<App>, Query(q): Quer
             p.torrents.values().filter_map(|r| {
                 let t = app.session.get(r.id.into())?;
                 let cp = crate::torrent::content_path(&app, r, &t, &t.name().unwrap_or_default());
-                Some((cp.strip_prefix(dl.as_str())?.to_string(), r.subscribers.first()?.clone()))
+                Some((to_virtual(&user.0, cp.strip_prefix(dl.as_str())?), crate::state::owner(r).to_string()))
             }).collect()
         }
     };
-    let mut entries = Vec::new();
+    // корень: downloads (своё, создаём на лету) + shared; админу — ещё реальные записи верхнего уровня
+    let mut entries: Vec<EntryInfo> = Vec::new();
+    let full = |name: &str| if asked.is_empty() { name.to_string() } else { format!("{asked}/{name}") };
+    let (is_admin, user_names): (bool, Vec<String>) = {
+        let p = app.persist.lock().unwrap();
+        (crate::state::is_admin(&p, &user.0), p.users.keys().cloned().collect())
+    };
+    if asked.is_empty() {
+        let own = user_root(&root, &user.0);
+        fs::create_dir_all(&own).ok();
+        entries.push(EntryInfo { name: "downloads".into(), path: "downloads".into(), is_dir: true, size: 0, modified: 0, preview: find_preview(&own, &own).map(|r| format!("downloads/{r}")), owners: vec![] });
+        let sh = root.join("shared");
+        if sh.is_dir() {
+            entries.push(EntryInfo { name: "shared".into(), path: "shared".into(), is_dir: true, size: 0, modified: 0, preview: find_preview(&sh, &sh).map(|r| format!("shared/{r}")), owners: vec![] });
+        }
+    }
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Json(entries).into_response();
+    };
     for entry in rd.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
-        let Some(rel) = entry.path().strip_prefix(&root).ok().map(|r| r.to_string_lossy().to_string()) else { continue };
+        let name = entry.file_name().to_string_lossy().to_string();
+        // в корне не дублируем своё и общее под реальными именами; чужие каталоги пользователям не показываем
+        if asked.is_empty() && (name == "shared" || name == user.0 || (!is_admin && user_names.iter().any(|u| u == &name))) {
+            continue;
+        }
+        let rel = full(&name);
         let is_dir = meta.is_dir();
         entries.push(EntryInfo {
-            name: entry.file_name().to_string_lossy().to_string(),
+            name,
             path: rel.clone(),
             is_dir,
             size: meta.len(),
             modified: meta.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0),
-            preview: if is_dir { find_preview(&root, &entry.path()) } else { None },
+            preview: if is_dir { find_preview(&dir, &entry.path()).map(|r| full(&r)) } else { None },
             owners: owners(&cps, &rel),
         });
     }
@@ -150,8 +225,8 @@ pub async fn get_files(user: CurrentUser, State(app): State<App>, Query(q): Quer
 
 /// GET /file?path= — содержимое файла; Range поддерживается (перемотка видео в браузере)
 #[utoipa::path(get, path = "/file", params(FilesQuery), responses((status = 200), (status = 206), (status = 403), (status = 404)))]
-pub async fn get_file(_user: CurrentUser, State(app): State<App>, Query(q): Query<FilesQuery>, req: axum::extract::Request) -> Response {
-    let path = match resolve(&app, q.path.as_deref().unwrap_or("")) {
+pub async fn get_file(user: CurrentUser, State(app): State<App>, Query(q): Query<FilesQuery>, req: axum::extract::Request) -> Response {
+    let path = match resolve(&app, &user.0, q.path.as_deref().unwrap_or("")) {
         Ok(p) => p,
         Err(r) => return r,
     };
@@ -166,17 +241,17 @@ pub async fn get_file(_user: CurrentUser, State(app): State<App>, Query(q): Quer
 
 /// DELETE /files — удалить файл или каталог (рекурсивно)
 #[utoipa::path(delete, path = "/files", params(FilesQuery), responses((status = 200), (status = 403), (status = 404)))]
-pub async fn delete_file(_user: CurrentUser, State(app): State<App>, Query(q): Query<FilesQuery>) -> Response {
+pub async fn delete_file(user: CurrentUser, State(app): State<App>, Query(q): Query<FilesQuery>) -> Response {
     let Some(rel) = q.path.filter(|p| !p.trim().is_empty()) else {
         return (StatusCode::BAD_REQUEST, "path required").into_response();
     };
-    let target = match resolve(&app, &rel) {
+    if !writable(&app, &user.0, &rel) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let target = match resolve(&app, &user.0, &rel) {
         Ok(p) => p,
         Err(r) => return r,
     };
-    if target == app.downloads_dir.canonicalize().unwrap_or_default() {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     let res = if target.is_dir() { fs::remove_dir_all(&target) } else { fs::remove_file(&target) };
     match res {
         Ok(_) => StatusCode::OK.into_response(),
@@ -201,26 +276,44 @@ mod tests {
     }
 
     #[test]
-    fn path_traversal_blocked() {
+    fn files_paths_isolated_and_traversal_blocked() {
         let tmp = std::env::temp_dir().join(format!("ts_test_{}", std::process::id()));
-        fs::create_dir_all(tmp.join("sub")).unwrap();
+        let (bob, alice) = ("bob".to_string(), "alice".to_string());
+        for d in ["bob/downloads/movies", "bob/torrents", "alice/downloads/x", "shared/film", "legacy"] {
+            fs::create_dir_all(tmp.join(d)).unwrap();
+        }
+        fs::write(tmp.join("alice/downloads/x/secret.txt"), "x").unwrap();
+        // macOS: /tmp — симлинк на /private/tmp, работаем с каноническим путём
         let root = tmp.canonicalize().unwrap();
-        // существующий путь внутри — ок
-        assert!(resolve_safe(&root, &tmp, "sub").is_ok());
-        assert!(resolve_safe(&root, &tmp, "").is_ok());
-        // .. наружу — нет
-        assert!(resolve_safe(&root, &tmp, "../").is_err());
-        assert!(resolve_safe(&root, &tmp, "sub/../../etc").is_err());
-        // абсолютный путь снаружи — нет
-        assert!(resolve_safe(&root, &tmp, "/etc/passwd").is_err());
-        // несуществующий — ошибка (canonicalize), не паника
-        assert!(resolve_safe(&root, &tmp, "nope").is_err());
-        // симлинк наружу — нет
+        let users = vec![bob.clone(), alice.clone()];
+        let bob = |rel| map_path(&root, "bob", &users, false, rel);
+        // своё — через виртуальные downloads/, общее — через shared/
+        assert_eq!(bob("downloads/movies").unwrap(), (root.join("bob/downloads/movies"), "downloads".into()));
+        assert_eq!(bob("shared/film").unwrap(), (root.join("shared/film"), "shared".into()));
+        // чужое, свой torrents/ и реальный путь к своему — запрещены; старая раскладка — только читать
+        assert!(bob("alice/downloads/x").is_err());
+        assert!(bob("downloads/../torrents").is_err());
+        assert!(bob("bob/downloads/movies").is_err());
+        assert!(bob("legacy").is_ok());
+        // .. наружу, абсолютный снаружи, симлинк наружу — нет
+        assert!(bob("../").is_err());
+        assert!(bob("downloads/../../../etc").is_err());
+        assert!(bob("/etc/passwd").is_err());
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink("/etc", tmp.join("evil")).unwrap();
-            assert!(resolve_safe(&root, &tmp, "evil/passwd").is_err());
+            std::os::unix::fs::symlink("/etc", tmp.join("bob/downloads/evil")).unwrap();
+            assert!(bob("downloads/evil/passwd").is_err());
         }
+        // несуществующий — «not found», не паника
+        assert_eq!(bob("downloads/nope").unwrap_err().to_string(), "not found");
+        // админу — всё как на диске
+        let admin = |rel| map_path(&root, "bob", &users, true, rel);
+        assert_eq!(admin("alice/downloads/x").unwrap(), (root.join("alice/downloads/x"), "".into()));
+        assert_eq!(admin("bob/torrents").unwrap(), (root.join("bob/torrents"), "".into()));
+        // виртуальное → реальное для «Открыть папку»
+        assert_eq!(to_virtual("bob", "bob/downloads/movies"), "downloads/movies");
+        assert_eq!(to_virtual("bob", "shared/film"), "shared/film");
+        assert_eq!(to_virtual("bob", "legacy"), "legacy");
         fs::remove_dir_all(&tmp).ok();
     }
 

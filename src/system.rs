@@ -220,13 +220,10 @@ pub async fn create_torrent(user: CurrentUser, State(app): State<App>, Json(req)
     if !crate::state::is_admin(&app.persist.lock().unwrap(), &user.0) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let root = match app.downloads_dir.canonicalize() {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    };
-    let target = match crate::files::resolve_safe(&root, &app.downloads_dir, req.path.trim()) {
-        Ok(p) => p,
-        Err(_) => return (StatusCode::FORBIDDEN, "path outside downloads").into_response(),
+    // путь — как в «Файлах» (downloads/… = своё)
+    let target = match crate::files::vresolve(&app, &user.0, &req.path) {
+        Ok((p, _)) => p,
+        Err(r) => return r,
     };
     let opts = librqbit::CreateTorrentOptions {
         name: req.name.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()),
