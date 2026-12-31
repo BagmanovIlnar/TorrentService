@@ -109,9 +109,9 @@ docker compose up --build     # http://localhost:8280
 5. `AUTH_MODE=ad` — логин доменными учётками против `service_samba_addc`
 6. В radarr/sonarr/lidarr: Download Client → qBittorrent,
    host `service_torrent_service`, port 8280, логин сервисной учётки
-7. Файлы в самбе (NAS, `services/samba_folder/config/smb_torrent.conf`): `\\nas\torrent` — свои загрузки
-   (`<логин>/downloads/`, rw, каталог создаётся при подключении), `\\nas\torrent_shared` — `shared/`, только чтение
-   (расшаривание — здесь, здесь же владельцы). Папка называется как логин — в вебе вводи его как в домене
+7. Файлы в самбе (NAS, `services/samba_folder/config/smb_torrent.conf` + `torrent_view.sh`): `\\nas\torrent` —
+   как в «Файлах»: `downloads/` (свои, rw) и рядом `shared/` (общая раздача, rw для всех — политика
+   владельца действует только здесь). Папка называется как логин — в вебе вводи его как в домене
 
 ### Kerberos SSO (опционально)
 
