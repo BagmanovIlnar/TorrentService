@@ -3,7 +3,7 @@ import { css, limitsDialog, copyText, download, esc } from './util.js';
 import { showMenu, askList, formDialog, toast } from './ctxmenu.js';
 import { playFile, kind } from './file-browser.js';
 import { COLS, DEFAULT_COLS, hostOf } from './torrent-row.js';
-import { statusMatch } from './sidebar.js';
+import { statusMatch, newCategoryDialog, catLabel } from './sidebar.js';
 import './torrent-row.js';
 
 const COLS_KEY = 'ts.cols';
@@ -337,16 +337,16 @@ class TorrentList extends HTMLElement {
 
   async setCategory(hashes, t) {
     const NEW = '__new';
-    const cats = (await api.categories().catch(() => [])).map((c) => [c.name, c.name]); // [[значение, подпись]]
-    if (t.category && !cats.some(([n]) => n === t.category)) cats.push([t.category, t.category]); // категория чужого торрента, расшаренного нам
+    const cats = (await api.categories().catch(() => [])).map((c) => [c.name, catLabel(c.name)]); // [[значение, подпись с отступом]]
+    if (t.category && !cats.some(([n]) => n === t.category)) cats.push([t.category, catLabel(t.category)]); // категория чужого торрента, расшаренного нам
     const v = await formDialog(hashes.length > 1 ? `Категория для ${hashes.length} торрентов` : 'Категория', [
       { name: 'category', label: 'Категория', type: 'select', value: t.category || '', options: [['', '— без категории —'], ...cats, [NEW, '+ новая…']], hint: 'файлы завершённых торрентов переместятся' },
     ]);
     if (v === null) return;
     if (v.category === NEW) {
-      const name = prompt('Новая категория (можно с подпапкой: фильмы/новое)', '').trim();
-      if (!name) return;
-      v.category = name;
+      const path = await newCategoryDialog(cats.map(([n]) => n)).catch((ex) => alert(ex.message));
+      if (!path) return;
+      v.category = path;
     }
     await this.run(hashes, (h) => api.setCategory(h, v.category));
     document.dispatchEvent(new CustomEvent('torrents-changed'));

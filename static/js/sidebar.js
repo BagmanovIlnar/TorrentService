@@ -1,6 +1,22 @@
 import { api } from './api.js';
 import { css, limitsDialog } from './util.js';
-import { showMenu } from './ctxmenu.js';
+import { showMenu, formDialog } from './ctxmenu.js';
+
+// подпись категории в списках: отступ по глубине + последний сегмент («фильмы/новое» → «    новое»)
+export const catLabel = (path) => '\u00a0'.repeat(2 * (path.split('/').length - 1)) + path.split('/').pop();
+
+// новая категория диалогом: имя + родитель (пустой = в корне) → путь «родитель/имя»; возвращает путь или null
+export async function newCategoryDialog(cats, parent = '') {
+  const v = await formDialog('Новая категория', [
+    { name: 'parent', label: 'Родитель', type: 'select', value: parent, options: [['', '— в корне —'], ...cats.map((c) => [c, catLabel(c)])] },
+    { name: 'name', label: 'Название', placeholder: 'Новое', hint: 'внутри родителя появится своя папка; файлы торрентов категории лежат в <downloads>/<путь>/' },
+  ]);
+  const name = v?.name.trim();
+  if (!name) return null;
+  const path = [v.parent, name].filter(Boolean).join('/');
+  await api.addCategory(path);
+  return path;
+}
 
 const tpl = document.createElement('template');
 tpl.innerHTML = `
@@ -253,10 +269,11 @@ class Sidebar extends HTMLElement {
     e.textContent = c;
   }
 
+  // «+» с пустым полем — диалог (имя + родитель), с текстом — путь как ввели («фильмы/новое»)
   async addCat() {
     const input = this.shadowRoot.querySelector('#newcat');
     const name = input.value.trim();
-    if (!name) return;
+    if (!name) return this.newCat();
     try {
       await api.addCategory(name);
       input.value = '';
@@ -265,6 +282,16 @@ class Sidebar extends HTMLElement {
       this.render();
       this.emit();
     } catch (ex) { alert(ex.message); }
+  }
+
+  async newCat(parent = '') {
+    let path;
+    try { path = await newCategoryDialog(this.cats.map((c) => c.name), parent); } catch (ex) { alert(ex.message); return; }
+    if (!path) return;
+    await this.refresh();
+    this.sel.category = path;
+    this.render();
+    this.emit();
   }
 
   async delCat(name) {
@@ -276,6 +303,7 @@ class Sidebar extends HTMLElement {
 
   catMenu(e, name, info) {
     showMenu(e.clientX, e.clientY, [
+      { label: 'Создать подкатегорию…', action: () => this.newCat(name) },
       { label: 'Лимиты раздачи…', action: async () => {
         const lim = await limitsDialog(info?.limits);
         if (lim === undefined) return;
