@@ -198,7 +198,8 @@ class Sidebar extends HTMLElement {
     ul.innerHTML = '';
     ul.appendChild(this.item('category', 'Все', null));
     const withCat = new Set(this.list.map((t) => t.category).filter(Boolean));
-    if (this.list.some((t) => !t.category)) ul.appendChild(this.item('category', 'Без категории', ''));
+    // «Без …» создаём всегда — counts() прячет, пока таких нет (иначе узел не появляется после загрузки списка)
+    ul.appendChild(this.item('category', 'Без категории', ''));
     const root = buildTree(this.cats.map((c) => c.name));
     const addNode = (node, depth, parentUl) => {
       for (const [name, child] of node.children) {
@@ -222,7 +223,7 @@ class Sidebar extends HTMLElement {
     const tg = $('#tags');
     tg.innerHTML = '';
     tg.appendChild(this.item('tag', 'Все', null));
-    if (this.list.some((t) => !t.tags.length)) tg.appendChild(this.item('tag', 'Без тега', ''));
+    tg.appendChild(this.item('tag', 'Без тега', ''));
     for (const t of this.tags) {
       const li = this.item('tag', t, t, { cnt: this.count((x) => x.tags.includes(t)) });
       li.appendChild(Object.assign(document.createElement('button'), { className: 'del', title: 'Удалить тег', textContent: '×', onclick: (e) => { e.stopPropagation(); this.delTag(t); } }));
@@ -232,7 +233,7 @@ class Sidebar extends HTMLElement {
     const tk = $('#trackers');
     tk.innerHTML = '';
     tk.appendChild(this.item('tracker', 'Все', null));
-    if (this.list.some((t) => !t.trackers.length)) tk.appendChild(this.item('tracker', 'Без трекеров', ''));
+    tk.appendChild(this.item('tracker', 'Без трекеров', ''));
     for (const host of Object.keys(this.trackers).sort()) {
       tk.appendChild(this.item('tracker', host, host, { cnt: this.count((x) => x.trackers.some((u) => hostOf(u) === host)) }));
     }
@@ -252,24 +253,24 @@ class Sidebar extends HTMLElement {
       const c = this.list.filter((t) => statusMatch(t, k)).length;
       this.setCnt(li, c);
     }
+    const all = (li) => li.querySelector('.name').textContent === 'Все'; // у «Все» и «Без …» value оба пустые — различаем по подписи
     for (const li of this.shadowRoot.querySelectorAll('#cats li')) {
       const v = li.querySelector('.node').dataset.value;
-      const kind = v === '' ? (t) => !t.category : (t) => t.category && (t.category === v || t.category.startsWith(v + '/'));
-      this.setCnt(li, v === '' && !this.list.some((t) => !t.category) ? 0 : this.count(kind));
+      const kind = all(li) ? () => true : v === '' ? (t) => !t.category : (t) => t.category && (t.category === v || t.category.startsWith(v + '/'));
+      this.setCnt(li, this.count(kind));
     }
     const tagged = (t) => t.tags.length > 0;
     for (const li of this.shadowRoot.querySelectorAll('#tags li')) {
       const v = li.querySelector('.node').dataset.value;
-      this.setCnt(li, v === '' ? this.count((t) => !tagged(t)) : this.count((t) => t.tags.includes(v)));
+      this.setCnt(li, all(li) ? this.list.length : v === '' ? this.count((t) => !tagged(t)) : this.count((t) => t.tags.includes(v)));
     }
     for (const li of this.shadowRoot.querySelectorAll('#trackers li')) {
       const v = li.querySelector('.node').dataset.value;
-      this.setCnt(li, v === '' ? this.count((t) => !t.trackers.length) : this.count((t) => t.trackers.some((u) => hostOf(u) === v)));
+      this.setCnt(li, all(li) ? this.list.length : v === '' ? this.count((t) => !t.trackers.length) : this.count((t) => t.trackers.some((u) => hostOf(u) === v)));
     }
     // «Без категории/тега/трекеров» показываем только когда такие есть
     for (const [sel, pred] of [['#cats', (t) => !t.category], ['#tags', (t) => !t.tags.length], ['#trackers', (t) => !t.trackers.length]]) {
-      const li = this.shadowRoot.querySelector(`${sel} li .node[data-value=""]`)?.parentElement;
-      if (li) li.hidden = !this.list.some(pred);
+      for (const li of this.shadowRoot.querySelectorAll(`${sel} li`)) if (!all(li) && li.querySelector('.node').dataset.value === '') li.hidden = !this.list.some(pred);
     }
   }
 
