@@ -1,7 +1,8 @@
 // Общее контекстное меню (light DOM) и простой диалог формы.
 // showMenu(x, y, [{label, action, disabled, checked, sep}])
 // formDialog(title, fields | pages, {submit, readonly}) -> Promise<values|null>
-//   fields: [{name, label, type: text|number|select|check|textarea|heading|html, value, options, hint, step, min, html}]
+//   fields: [{name, label, type: text|number|select|check|textarea|heading|html|file, value, placeholder, options, hint, step, min, html, accept, multiple}]
+//   file → значение = [File, …] (несколько — multiple: true)
 //   pages:  [{label, fields}] — PageControl (список страниц слева); значения собираются со всех страниц
 //   opts.mount(dialog) — после открытия: повесить свои кнопки на html-поле
 // toast(msg, err) — тост снизу справа
@@ -113,6 +114,12 @@ export function formDialog(title, fields, opts = {}) {
           grid.appendChild(wrap);
           if (f.hint) grid.appendChild(Object.assign(document.createElement('div'), { className: 'hint full', textContent: f.hint }));
           continue;
+        } else if (f.type === 'file') {
+          // value файлу не присваиваем — браузер запрещает; в close заберём .files
+          input = document.createElement('input');
+          input.type = 'file';
+          input.accept = f.accept || '';
+          input.multiple = !!f.multiple;
         } else if (f.type === 'textarea') {
           input = document.createElement('textarea');
           input.rows = f.rows || 5;
@@ -121,6 +128,7 @@ export function formDialog(title, fields, opts = {}) {
           input = document.createElement('input');
           input.type = f.type || 'text';
           input.value = f.value ?? '';
+          if (f.placeholder) input.placeholder = f.placeholder;
           if (f.step) input.step = f.step;
           if (f.min !== undefined) input.min = f.min;
         }
@@ -167,7 +175,7 @@ export function formDialog(title, fields, opts = {}) {
       if (d.returnValue === 'ok') {
         const out = {};
         for (const [k, i] of Object.entries(inputs)) {
-          out[k] = i.type === 'checkbox' ? i.checked : (i.type === 'number' || i.type === 'range') ? Number(i.value) : i.value;
+          out[k] = i.type === 'checkbox' ? i.checked : i.type === 'file' ? [...i.files] : (i.type === 'number' || i.type === 'range') ? Number(i.value) : i.value;
         }
         resolve(out);
       } else resolve(null);

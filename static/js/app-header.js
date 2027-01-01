@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { css } from './util.js';
 import { qbtImportDialog } from './qbt-import.js';
+import { addTorrentDialog } from './torrent-add.js';
 
 const tpl = document.createElement('template');
 tpl.innerHTML = `
@@ -31,8 +32,7 @@ tpl.innerHTML = `
 </style>
 <span class="title">⬇ TorrentService</span>
 <button class="menu" data-act="menu" title="Фильтры и категории">☰</button>
-<button class="primary" data-act="add" title="Добавить .torrent файл">＋ Файл</button>
-<button data-act="link" title="Добавить magnet-ссылку">🔗 Ссылка</button>
+<button class="primary" data-act="add" title="Добавить торрент: magnet-ссылка или .torrent-файлы">＋ Добавить</button>
 <span class="sep"></span>
 <button data-act="resume" title="Старт (выбранные)">▶</button>
 <button data-act="pause" title="Стоп (выбранные)">⏸</button>
@@ -83,8 +83,7 @@ class AppHeader extends HTMLElement {
         return;
       }
       switch (b.dataset.act) {
-        case 'add': document.dispatchEvent(new CustomEvent('add-file')); break;
-        case 'link': document.dispatchEvent(new CustomEvent('focus-link')); break;
+        case 'add': addTorrentDialog(); break;
         case 'resume': case 'pause': case 'delete':
           document.dispatchEvent(new CustomEvent('selection-action', { detail: { action: b.dataset.act } }));
           break;
