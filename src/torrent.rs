@@ -529,8 +529,7 @@ pub async fn restart(
     if let Some((old_root, old_category)) = move_from {
         // папка данных: многофайловый — <корень>/<категория>/<имя>/, однофайловый — <корень>/<категория>/
         let multi = rels.len() > 1;
-        let old_base = output_dir(old_root, old_category);
-        move_files(&rels, &torrent_dir(old_root, old_category, &name, multi), &torrent_dir(&data_root(app, rec), rec.category.as_deref(), &name, multi), &old_base)?;
+        move_files(&rels, &torrent_dir(old_root, old_category, &name, multi), &torrent_dir(&data_root(app, rec), rec.category.as_deref(), &name, multi), old_root)?;
     }
     let source = if !bytes.is_empty() {
         AddTorrent::from_bytes(bytes)
@@ -712,8 +711,8 @@ pub async fn tick(app: &App) {
 /// Перенос файлов торрента в новую категорию (только для завершённых:
 /// качающийся торрент пишет в старые пути, двигать его нельзя).
 /// Возвращает перенесённые файлы; пустые каталоги в старом месте подчищаются.
-/// Перенести файлы торрента (rels — относительно его папки данных). `stop_at` — старый <корень>/<категория>:
-/// опустевшие папки внутри него подчищаем, его самого и выше — нет. -> сколько перенесли.
+/// Перенести файлы торрента (rels — относительно его папки данных). `stop_at` — старый корень данных: опустевшие
+/// папки в старом месте подчищаем вместе с папкой (под)категории, сам корень и выше — нет. -> сколько перенесли.
 pub fn move_files(rels: &[std::path::PathBuf], old_dir: &Path, new_dir: &Path, stop_at: &Path) -> anyhow::Result<usize> {
     tracing::info!("move: {} files {} -> {}", rels.len(), old_dir.display(), new_dir.display());
     anyhow::ensure!(!rels.is_empty(), "no file info yet");
@@ -735,15 +734,17 @@ pub fn move_files(rels: &[std::path::PathBuf], old_dir: &Path, new_dir: &Path, s
         }
         moved += 1;
     }
-    // подчистить опустевшие каталоги в старом месте (remove_dir удаляет только пустые), не выше stop_at
-    let mut d = rels
-        .first()
-        .and_then(|r| old_dir.join(r).parent().map(|p| p.to_path_buf()));
-    while let Some(dir) = d {
-        if dir == stop_at || !std::fs::remove_dir(&dir).is_ok() {
-            break;
+    // подчистить опустевшие папки в старом месте: remove_dir удаляет только пустые, так что мусор и файлы
+    // других торрентов не тронет. Берём предков всех файлов, а не только первого: внутри <имя>/ бывают
+    // сиблинги A/ и B/. BTreeSet с конца = от длинных путей к коротким, ребёнок всегда раньше родителя
+    if old_dir.starts_with(stop_at) {
+        let mut dirs = std::collections::BTreeSet::new();
+        for rel in rels {
+            dirs.extend(old_dir.join(rel).ancestors().skip(1).take_while(|d| *d != stop_at).map(Path::to_path_buf));
         }
-        d = dir.parent().map(|p| p.to_path_buf());
+        for dir in dirs.iter().rev() {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
     Ok(moved)
 }
@@ -765,6 +766,35 @@ mod tests {
         assert_eq!(tracker_host("http://bt.piratbit.club:8080/announce"), "bt.piratbit.club");
         assert_eq!(tracker_host("udp://9.rarbg.com:2710/announce"), "9.rarbg.com");
         assert_eq!(tracker_host("garbage"), "garbage");
+    }
+
+    #[test]
+    fn move_files_cleans_empty_dirs() {
+        let tmp = std::env::temp_dir().join(format!("ts_mv_{}", std::process::id()));
+        let root = tmp.join("downloads");
+        let rels = [std::path::PathBuf::from("A/x.bin"), std::path::PathBuf::from("B/y.bin")];
+        let put = |dir: &Path, rel: &str| {
+            let f = dir.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"data").unwrap();
+        };
+        // многофайловый с подпапками-сиблингами: уходят <имя>/ и опустевшая (под)категория целиком
+        let old = torrent_dir(&root, Some("фильмы/новое"), "Торрент", true);
+        put(&old, "A/x.bin");
+        put(&old, "B/y.bin");
+        std::fs::create_dir_all(root.join("фильмы").join("другой")).unwrap();
+        let new = torrent_dir(&root, Some("сериалы"), "Торрент", true);
+        assert_eq!(move_files(&rels, &old, &new, &root).unwrap(), 2);
+        assert!(new.join("A/x.bin").exists() && new.join("B/y.bin").exists());
+        assert!(!root.join("фильмы/новое").exists(), "опустевшая подкатегория удалена");
+        assert!(root.join("фильмы/другой").exists(), "чужие папки не тронуты");
+        assert!(root.exists(), "корень на месте");
+        // мусор в старой папке → она остаётся, файлы в ней тоже
+        put(&new, "B/junk.txt");
+        let new2 = torrent_dir(&tmp, None, "x", true);
+        assert_eq!(move_files(&rels, &new, &new2, &root).unwrap(), 2);
+        assert!(new.join("B/junk.txt").exists() && new.exists());
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
