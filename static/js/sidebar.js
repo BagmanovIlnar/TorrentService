@@ -62,7 +62,7 @@ tpl.innerHTML = `
 </section>
 <section>
   <details open><summary>Категории<button id="addcat" title="Добавить категорию">＋</button></summary>
-    <ul id="cats" title="Правый клик по категории — добавить вложенную, удалить"></ul>
+    <ul id="cats" title="Правый клик — действия с торрентами категории, добавить вложенную, удалить"></ul>
   </details>
 </section>
 <section>
@@ -125,15 +125,7 @@ class Sidebar extends HTMLElement {
       e.preventDefault();
       const s = e.target.closest('.node')?.dataset.value || 'all';
       const hashes = this.list.filter((t) => statusMatch(t, s) && t.mine !== false).map((t) => t.hash);
-      const n = hashes.length ? ` (${hashes.length})` : '';
-      const act = (a) => () => document.querySelector('torrent-list').action(hashes, a);
-      showMenu(e.clientX, e.clientY, [
-        { label: `Запустить торренты${n}`, action: act('resume'), disabled: !hashes.length },
-        { label: `Запустить торренты принудительно${n}`, action: act('force'), disabled: !hashes.length },
-        { label: `Остановить торренты${n}`, action: act('pause'), disabled: !hashes.length },
-        { sep: true },
-        { label: `Удалить торренты${n}`, action: act('delete'), disabled: !hashes.length },
-      ]);
+      showMenu(e.clientX, e.clientY, this.torrentItems(hashes));
     };
     // ПКМ по списку категорий: по категории — всё меню, мимо неё («Все», пусто) — только «Добавить»
     $('#cats').oncontextmenu = (e) => {
@@ -307,12 +299,35 @@ class Sidebar extends HTMLElement {
     document.dispatchEvent(new CustomEvent('torrents-changed'));
   }
 
+  // торренты узла списка категорий: «Все» → все, «Без категории» → без категории, категория → она и вложенные (X ловит X/…)
+  catTorrents(node) {
+    const v = node.dataset.value;
+    const match = node.querySelector('.name').textContent === 'Все' ? () => true : v === '' ? (t) => !t.category : (t) => t.category === v || t.category?.startsWith(v + '/');
+    return this.list.filter((t) => t.mine !== false && match(t)).map((t) => t.hash);
+  }
+
+  // пункты «действия над торрентами» (общие для ПКМ по «Состоянию» и по «Категориям»); пустой список — всё серое
+  torrentItems(hashes) {
+    const n = hashes.length ? ` (${hashes.length})` : '';
+    const act = (a) => () => document.querySelector('torrent-list').action(hashes, a);
+    return [
+      { label: `Запустить торренты${n}`, action: act('resume'), disabled: !hashes.length },
+      { label: `Запустить торренты принудительно${n}`, action: act('force'), disabled: !hashes.length },
+      { label: `Остановить торренты${n}`, action: act('pause'), disabled: !hashes.length },
+      { sep: true },
+      { label: `Удалить торренты${n}`, action: act('delete'), disabled: !hashes.length },
+    ];
+  }
+
   // ПКМ по списку категорий: info — категория под курсором (нет — «Все»/«Без категории»/пусто).
+  // Сначала действия над торрентами узла, черта, затем управление категорией.
   // Админ видит чужие категории: ему только лимиты, создавать и удалять тут нечего
   catMenu(e, info) {
     const name = info?.name;
     const own = !this.classList.contains('admin');
-    const items = own ? [{ label: 'Добавить категорию…', action: () => this.newCat() }] : [];
+    const node = e.target.closest('.node');
+    const items = node ? [...this.torrentItems(this.catTorrents(node)), { sep: true }] : [];
+    if (own) items.push({ label: 'Добавить категорию…', action: () => this.newCat() });
     if (name) {
       if (own) items.push({ label: 'Добавить вложенную…', action: () => this.newCat(name) });
       items.push({ label: 'Лимиты раздачи…', action: async () => {
