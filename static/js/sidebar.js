@@ -5,15 +5,15 @@ import { showMenu, formDialog } from './ctxmenu.js';
 // подпись категории в списках: отступ по глубине + последний сегмент («фильмы/новое» → «    новое»)
 export const catLabel = (path) => '\u00a0'.repeat(2 * (path.split('/').length - 1)) + path.split('/').pop();
 
-// новая категория диалогом: имя + родитель (пустой = в корне) → путь «родитель/имя»; возвращает путь или null
-export async function newCategoryDialog(cats, parent = '') {
-  const v = await formDialog('Новая категория', [
-    { name: 'parent', label: 'Родитель', type: 'select', value: parent, options: [['', '— в корне —'], ...cats.map((c) => [c, catLabel(c)])] },
-    { name: 'name', label: 'Название', placeholder: 'Новое', hint: 'внутри родителя появится своя папка; файлы торрентов категории лежат в <downloads>/<путь>/' },
+// новая категория диалогом — только название; parent задан — она вложенная в него, иначе корневая (вложенную в корне
+// можно и через «/»: «фильмы/новое»). Возвращает путь или null
+export async function newCategoryDialog(parent = '') {
+  const v = await formDialog(parent ? `Вложенная категория в «${parent}»` : 'Новая категория', [
+    { name: 'name', label: 'Название', placeholder: 'Новое', hint: parent ? `появится внутри «${parent}»; файлы торрентов этой категории — в <downloads>/${parent}/<название>/` : 'папка внутри <downloads>; вложенную можно и через «/»: фильмы/новое' },
   ]);
-  const name = v?.name.trim();
+  const name = v?.name.trim().replace(/^\/+|\/+$/g, '');
   if (!name) return null;
-  const path = [v.parent, name].filter(Boolean).join('/');
+  const path = [parent, name].filter(Boolean).join('/');
   await api.addCategory(path);
   return path;
 }
@@ -44,8 +44,10 @@ tpl.innerHTML = `
   .add input { flex: 1; }
   .add button { padding: 0 8px; }
   .del { height: 22px; padding: 0 6px; }
+  summary #addcat { float: right; background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 4px; }
+  summary #addcat:hover { color: #fff; }
   /* админ видит категории/теги всех пользователей — создавать и удалять тут нечего */
-  :host(.admin) .add, :host(.admin) .del { display: none; }
+  :host(.admin) .add, :host(.admin) .del, :host(.admin) #addcat { display: none; }
   /* мобильный: выдвижная панель за ☰ */
   @media (max-width: 820px) {
     :host {
@@ -59,9 +61,8 @@ tpl.innerHTML = `
   <details open><summary>Состояние</summary><ul id="status"></ul></details>
 </section>
 <section>
-  <details open><summary>Категории</summary>
-    <ul id="cats"></ul>
-    <div class="add"><input type="text" id="newcat" placeholder="новая/категория" title="Вложенность через /"><button id="addcat">+</button></div>
+  <details open><summary>Категории<button id="addcat" title="Добавить категорию">＋</button></summary>
+    <ul id="cats" title="Правый клик по категории — добавить вложенную, удалить"></ul>
   </details>
 </section>
 <section>
@@ -118,8 +119,12 @@ class Sidebar extends HTMLElement {
     this.tags = [];
     this.trackers = {};
     const $ = (s) => this.shadowRoot.querySelector(s);
-    $('#addcat').onclick = () => this.addCat();
-    $('#newcat').onkeydown = (e) => { if (e.key === 'Enter') this.addCat(); };
+    $('#addcat').onclick = (e) => { e.preventDefault(); this.newCat(); }; // preventDefault — чтобы details не свернулся
+    // ПКМ по списку категорий: по категории — всё меню, мимо неё («Все», пусто) — только «Добавить»
+    $('#cats').oncontextmenu = (e) => {
+      e.preventDefault();
+      this.catMenu(e, this.cats.find((c) => c.name === e.target.closest('.node')?.dataset.value));
+    };
     $('#addtag').onclick = () => this.addTag();
     $('#newtag').onkeydown = (e) => { if (e.key === 'Enter') this.addTag(); };
     document.addEventListener('torrents-updated', (e) => { this.list = e.detail.list; this.counts(); });
@@ -197,7 +202,6 @@ class Sidebar extends HTMLElement {
         });
         if (info?.limits) li.querySelector('.name').insertAdjacentHTML('afterend', '<span class="lim" title="Свои лимиты раздачи">∓</span>');
         li.appendChild(Object.assign(document.createElement('button'), { className: 'del', title: 'Удалить категорию', textContent: '×', onclick: (e) => { e.stopPropagation(); this.delCat(child.full); } }));
-        li.querySelector('.node').oncontextmenu = (e) => { e.preventDefault(); this.catMenu(e, child.full, info); };
         parentUl.appendChild(li);
         if (child.children.size) {
           const sub = document.createElement('ul');
@@ -269,24 +273,9 @@ class Sidebar extends HTMLElement {
     e.textContent = c;
   }
 
-  // «+» с пустым полем — диалог (имя + родитель), с текстом — путь как ввели («фильмы/новое»)
-  async addCat() {
-    const input = this.shadowRoot.querySelector('#newcat');
-    const name = input.value.trim();
-    if (!name) return this.newCat();
-    try {
-      await api.addCategory(name);
-      input.value = '';
-      await this.refresh();
-      this.sel.category = name;
-      this.render();
-      this.emit();
-    } catch (ex) { alert(ex.message); }
-  }
-
+  // parent задан — «Добавить вложенную», иначе — «Добавить категорию» (в корень)
   async newCat(parent = '') {
-    let path;
-    try { path = await newCategoryDialog(this.cats.map((c) => c.name), parent); } catch (ex) { alert(ex.message); return; }
+    const path = await newCategoryDialog(parent).catch((ex) => alert(ex.message));
     if (!path) return;
     await this.refresh();
     this.sel.category = path;
@@ -294,24 +283,32 @@ class Sidebar extends HTMLElement {
     this.emit();
   }
 
+  // удаляется вместе с вложенными (бэкенд); торренты в них остаются без категории, файлы не трогаются
   async delCat(name) {
-    if (!confirm(`Удалить категорию «${name}»? Торренты останутся без категории.`)) return;
+    const subs = this.cats.filter((c) => c.name.startsWith(name + '/')).length;
+    if (!confirm(`Удалить категорию «${name}»${subs ? ` вместе с вложенными (${subs})` : ''}? Торренты в них останутся без категории, файлы не трогаются.`)) return;
     await api.deleteCategory(name).catch((ex) => alert(ex.message));
     this.refresh();
     document.dispatchEvent(new CustomEvent('torrents-changed'));
   }
 
-  catMenu(e, name, info) {
-    showMenu(e.clientX, e.clientY, [
-      { label: 'Создать подкатегорию…', action: () => this.newCat(name) },
-      { label: 'Лимиты раздачи…', action: async () => {
-        const lim = await limitsDialog(info?.limits);
+  // ПКМ по списку категорий: info — категория под курсором (нет — «Все»/«Без категории»/пусто).
+  // Админ видит чужие категории: ему только лимиты, создавать и удалять тут нечего
+  catMenu(e, info) {
+    const name = info?.name;
+    const own = !this.classList.contains('admin');
+    const items = own ? [{ label: 'Добавить категорию…', action: () => this.newCat() }] : [];
+    if (name) {
+      if (own) items.push({ label: 'Добавить вложенную…', action: () => this.newCat(name) });
+      items.push({ label: 'Лимиты раздачи…', action: async () => {
+        const lim = await limitsDialog(info.limits);
         if (lim === undefined) return;
         await api.setCategoryLimits(name, lim).catch((ex) => alert(ex.message));
         this.refresh();
-      } },
-      { label: 'Удалить', action: () => this.delCat(name) },
-    ]);
+      } });
+      if (own) items.push({ label: 'Удалить категорию', action: () => this.delCat(name) });
+    }
+    if (items.length) showMenu(e.clientX, e.clientY, items);
   }
 
   async addTag() {

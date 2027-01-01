@@ -20,7 +20,7 @@ export async function addTorrentDialog() {
       const sel = d.querySelector('select[name=category]');
       sel.onchange = async () => {
         if (sel.value !== NEW) return;
-        const path = await newCategoryDialog(cats).catch((ex) => toast(ex.message, true));
+        const path = await newCategoryDialog().catch((ex) => toast(ex.message, true));
         if (path) {
           cats.push(path);
           sel.replaceChildren(...options(cats).map(([val, label]) => Object.assign(document.createElement('option'), { value: val, textContent: label })));

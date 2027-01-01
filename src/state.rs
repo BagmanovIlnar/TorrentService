@@ -264,19 +264,20 @@ pub fn category_add(p: &mut Persisted, user: &str, name: &str) -> Vec<String> {
     created
 }
 
-/// Удалить категорию; торренты, на неё ссылающиеся, отвязываются, лимиты стираются.
+/// Удалить категорию вместе с её подкатегориями; торренты в них отвязываются, лимиты стираются.
 pub fn category_delete(p: &mut Persisted, user: &str, name: &str) -> bool {
+    let inside = |c: &str| c == name || c.starts_with(&format!("{name}/"));
     let mut removed = false;
     if let Some(list) = p.categories.get_mut(user) {
         let before = list.len();
-        list.retain(|c| c != name);
+        list.retain(|c| !inside(c));
         removed = list.len() != before;
     }
     if let Some(m) = p.category_limits.get_mut(user) {
-        m.remove(name);
+        m.retain(|c, _| !inside(c));
     }
     for rec in p.torrents.values_mut() {
-        if rec.subscribers.contains(&user.to_string()) && rec.category.as_deref() == Some(name) {
+        if rec.subscribers.contains(&user.to_string()) && rec.category.as_deref().is_some_and(inside) {
             rec.category = None;
         }
     }
@@ -672,6 +673,12 @@ mod tests {
         assert_eq!(s.torrents["h1"].category, None);
         assert!(s.category_limits["u"].is_empty());
         assert!(!category_delete(&mut s, "u", "movies/action"));
+        // удаление родителя убирает и подкатегории, торренты в них отвязываются
+        category_add(&mut s, "u", "movies/action/sci");
+        s.torrents.insert("h2".into(), TorrentRec::new(2, Some("movies/action/sci".into()), "u"));
+        assert!(category_delete(&mut s, "u", "movies"));
+        assert!(s.categories["u"].is_empty());
+        assert_eq!(s.torrents["h2"].category, None);
     }
 
     #[test]

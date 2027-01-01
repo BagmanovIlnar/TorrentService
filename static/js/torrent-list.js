@@ -344,7 +344,7 @@ class TorrentList extends HTMLElement {
     ]);
     if (v === null) return;
     if (v.category === NEW) {
-      const path = await newCategoryDialog(cats.map(([n]) => n)).catch((ex) => alert(ex.message));
+      const path = await newCategoryDialog().catch((ex) => alert(ex.message));
       if (!path) return;
       v.category = path;
     }
