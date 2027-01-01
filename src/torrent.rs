@@ -245,6 +245,8 @@ pub struct TorrentInfo {
     pub user_paused: bool,
     /// стоит в эмулируемой очереди (ждёт слота)
     pub queued: bool,
+    /// запущен принудительно: очередь его не трогает, пока не остановят или не запустят обычным стартом
+    pub forced: bool,
     /// сработал лимит раздачи: "ratio" | "time" | "inactive"
     pub seeding_paused: Option<String>,
     /// байт/сек, 0 = без лимита
@@ -373,6 +375,7 @@ pub fn build_info(
             .map(|u| rec.user_states.get(u).map(|v| v == state::USER_PAUSED).unwrap_or(false))
             .unwrap_or(false),
         queued,
+        forced: rec.forced,
         seeding_paused: rec.seeding_paused.clone(),
         down_limit: rec.dl_limit,
         up_limit: rec.up_limit,
@@ -647,6 +650,7 @@ pub async fn tick(app: &App) {
         let mut ul: Vec<(u32, u64, &str, usize, bool)> = Vec::new();
         for (hash, rec, stats, is_paused) in &snap {
             if !state::want_running(rec)
+                || rec.forced // принудительный — вне очереди
                 || matches!(
                     stats.state,
                     librqbit::TorrentStatsState::Error | librqbit::TorrentStatsState::Initializing { .. }

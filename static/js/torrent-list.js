@@ -270,6 +270,7 @@ class TorrentList extends HTMLElement {
     if (!hashes.length) return;
     if (action === 'pause') return this.run(hashes, (h) => api.pause(h));
     if (action === 'resume') return this.run(hashes, (h) => api.resume(h));
+    if (action === 'force') return this.run(hashes, (h) => api.resume(h, true)); // вне очереди
     if (action === 'delete') {
       const names = hashes.map((h) => this.lastList.find((t) => t.hash === h)?.name).filter(Boolean);
       if (!confirm(hashes.length === 1 ? `Удалить «${names[0] || hashes[0]}»?` : `Удалить ${hashes.length} торрентов?`)) return;

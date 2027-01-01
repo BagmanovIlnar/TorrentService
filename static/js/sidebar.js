@@ -120,6 +120,21 @@ class Sidebar extends HTMLElement {
     this.trackers = {};
     const $ = (s) => this.shadowRoot.querySelector(s);
     $('#addcat').onclick = (e) => { e.preventDefault(); this.newCat(); }; // preventDefault — чтобы details не свернулся
+    // ПКМ по «Состояние»: действия над всеми торрентами этого состояния (чужие не трогаем)
+    $('#status').oncontextmenu = (e) => {
+      e.preventDefault();
+      const s = e.target.closest('.node')?.dataset.value || 'all';
+      const hashes = this.list.filter((t) => statusMatch(t, s) && t.mine !== false).map((t) => t.hash);
+      const n = hashes.length ? ` (${hashes.length})` : '';
+      const act = (a) => () => document.querySelector('torrent-list').action(hashes, a);
+      showMenu(e.clientX, e.clientY, [
+        { label: `Запустить торренты${n}`, action: act('resume'), disabled: !hashes.length },
+        { label: `Запустить торренты принудительно${n}`, action: act('force'), disabled: !hashes.length },
+        { label: `Остановить торренты${n}`, action: act('pause'), disabled: !hashes.length },
+        { sep: true },
+        { label: `Удалить торренты${n}`, action: act('delete'), disabled: !hashes.length },
+      ]);
+    };
     // ПКМ по списку категорий: по категории — всё меню, мимо неё («Все», пусто) — только «Добавить»
     $('#cats').oncontextmenu = (e) => {
       e.preventDefault();

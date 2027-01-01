@@ -356,25 +356,36 @@ pub async fn post_pause(
     StatusCode::OK.into_response()
 }
 
+#[derive(Deserialize, Default)]
+pub struct ResumeQuery {
+    pub force: Option<bool>,
+}
+
 /// POST /torrents/{hash}/resume — снимает вашу паузу и сработавший лимит;
 /// движок оживает, если есть хоть один желающий (и не мешает очередь).
+/// ?force=true — принудительно: сразу и вне очереди, пока не остановят или не запустят обычным стартом.
 #[utoipa::path(post, path = "/torrents/{hash}/resume", responses((status = 200), (status = 404)))]
 pub async fn post_resume(
     user: CurrentUser,
     State(app): State<App>,
     Path(hash): Path<String>,
+    Query(q): Query<ResumeQuery>,
 ) -> Response {
     let Some((rec, _)) = own_torrent(&app, &user.0, &hash) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let force = q.force.unwrap_or(false);
     let desired_running = {
         let mut p = app.persist.lock().unwrap();
-        let d = state::user_resume(&mut p, &hash, &user.0);
+        let d = state::user_resume(&mut p, &hash, &user.0, force);
         app.save(&p);
         d
     };
-    // стоящий в очереди разблокирует tick, когда освободится слот
-    if desired_running && !app.queued.lock().unwrap().contains(&hash) {
+    if force {
+        app.queued.lock().unwrap().remove(&hash);
+    }
+    // принудительный старт не ждёт слота; обычный — стоящий в очереди разблокирует tick, когда слот освободится
+    if desired_running && (force || !app.queued.lock().unwrap().contains(&hash)) {
         crate::torrent::resume(&app.session, rec.id).await.ok();
     }
     StatusCode::OK.into_response()

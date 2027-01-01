@@ -53,7 +53,7 @@ export const api = {
   },
   deleteTorrent: (hash, deleteFiles) => req('DELETE', `${T(hash)}?delete_files=${!!deleteFiles}`),
   pause: (hash) => req('POST', `${T(hash)}/pause`),
-  resume: (hash) => req('POST', `${T(hash)}/resume`),
+  resume: (hash, force) => req('POST', `${T(hash)}/resume${force ? '?force=true' : ''}`), // force — принудительно, вне очереди
   setCategory: (hash, category) => req('POST', `${T(hash)}/category`, { category }),
   shareTorrent: (hash, shared) => req('POST', `${T(hash)}/share`, { shared }), // расшарить всем (файлы → shared/) / убрать из общих
   setTags: (hash, tags) => req('POST', `${T(hash)}/tags`, { tags }),

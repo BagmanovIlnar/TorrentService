@@ -192,8 +192,11 @@ pub struct TorrentRec {
     /// позиция в очереди: меньше = раньше (0 = по умолчанию, тогда по времени добавления)
     #[serde(default)]
     pub priority: u32,
+    /// запущен принудительно: вне очереди (max_active_* не ставит его на паузу).
+    /// Сбрасывается обычным стартом и стопом — последнее явное действие побеждает.
+    #[serde(default)]
+    pub forced: bool,
 }
-
 impl TorrentRec {
     pub fn new(id: usize, category: Option<String>, user: &str) -> Self {
         Self {
@@ -211,6 +214,7 @@ impl TorrentRec {
             dl_limit: 0,
             up_limit: 0,
             priority: 0,
+            forced: false,
         }
     }
 }
@@ -446,6 +450,7 @@ pub fn subscribe(p: &mut Persisted, hash: &str, rec: TorrentRec) -> Result<(), S
 pub fn user_pause(p: &mut Persisted, hash: &str, user: &str) -> bool {
     if let Some(rec) = p.torrents.get_mut(hash) {
         rec.user_states.insert(user.to_string(), USER_PAUSED.to_string());
+        rec.forced = false;
         desired_running(rec)
     } else {
         true
@@ -453,10 +458,12 @@ pub fn user_pause(p: &mut Persisted, hash: &str, user: &str) -> bool {
 }
 
 /// Per-user resume. true = движку надо снять паузу (есть хоть один желающий).
-pub fn user_resume(p: &mut Persisted, hash: &str, user: &str) -> bool {
+/// force = запустить принудительно (вне очереди); обычный старт сбрасывает принудительность.
+pub fn user_resume(p: &mut Persisted, hash: &str, user: &str, force: bool) -> bool {
     if let Some(rec) = p.torrents.get_mut(hash) {
         rec.user_states.insert(user.to_string(), USER_RUNNING.to_string());
         rec.seeding_paused = None; // ручной resume перекрывает сработавший лимит
+        rec.forced = force;
         desired_running(rec)
     } else {
         true
@@ -765,11 +772,16 @@ mod tests {
         let mut s = p();
         subscribe(&mut s, "h", rec(1, &["a"])).unwrap();
         assert!(!user_pause(&mut s, "h", "a")); // владелец один — его пауза останавливает движок
-        assert!(user_resume(&mut s, "h", "a"));
+        assert!(user_resume(&mut s, "h", "a", true));
+        assert!(s.torrents["h"].forced); // принудительный старт
+        assert!(!user_pause(&mut s, "h", "a")); // владелец один — его пауза останавливает движок
+        assert!(!s.torrents["h"].forced); // стоп сбрасывает принудительность
+        user_resume(&mut s, "h", "a", true);
         s.torrents.get_mut("h").unwrap().seeding_paused = Some("ratio".into());
         assert!(!want_running(&s.torrents["h"]));
-        user_resume(&mut s, "h", "b");
+        user_resume(&mut s, "h", "b", false);
         assert_eq!(s.torrents["h"].seeding_paused, None);
+        assert!(!s.torrents["h"].forced); // обычный старт сбрасывает принудительность
         assert!(want_running(&s.torrents["h"]));
     }
 

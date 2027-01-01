@@ -13,7 +13,7 @@ export const COLS = {
   progress: { label: 'Прогресс', num: true, get: (t) => t.progress, html: (t) =>
     `<span class="bar ${t.progress >= 1 ? 'done' : ''}"><div style="width:${(t.progress * 100).toFixed(1)}%"></div></span>${(t.progress * 100).toFixed(1)}%` },
   status: { label: 'Состояние', get: (t) => statusLabel(t), html: (t) =>
-    `<span class="chip ${statusClass(t)}">${statusLabel(t)}${t.user_paused ? ' (вы)' : ''}</span>` },
+    `<span class="chip ${statusClass(t)}">${statusLabel(t)}${t.forced ? ' ⚡' : ''}${t.user_paused ? ' (вы)' : ''}</span>` },
   seeds: { label: 'Раздают', num: true, get: (t) => t.seeders, html: (t) => t.seeders },
   peers: { label: 'Качают', num: true, get: (t) => t.peers, html: (t) => t.peers },
   down: { label: '↓ скор.', num: true, get: (t) => t.down_speed, html: (t) => fmtSpeed(t.down_speed) },

@@ -493,7 +493,7 @@ async fn pause_resume(app: &App, username: &str, form: &Form, pause: bool) {
                 Some(if pause {
                     state::user_pause(&mut p, &hash, username)
                 } else {
-                    state::user_resume(&mut p, &hash, username)
+                    state::user_resume(&mut p, &hash, username, false)
                 })
             } else {
                 None
@@ -1173,7 +1173,7 @@ mod tests {
             hash: "h".into(), id: 1, name: "n".into(), category: None, tags: vec![], subscribers: vec!["u".into()], mine: true,
             shared: false, folder: String::new(), progress, size: 100, downloaded: (progress * 100.0) as u64, uploaded: 0, ratio: 0.0,
             down_speed: dl, up_speed: up, eta_sec: 0, peers: 0, seeders: 0, status: status.into(), error: None,
-            added_at: 0, completed_at: None, user_paused: false, queued: false, seeding_paused: None,
+            added_at: 0, completed_at: None, user_paused: false, queued: false, forced: false, seeding_paused: None,
             down_limit: 0, up_limit: 0, limits: Default::default(), priority: 0, trackers: vec![], tracker: String::new(),
             save_path: "/d/".into(), content_path: "/d/n".into(), piece_size: 0, num_files: 1, private: false,
             magnet_uri: String::new(),
